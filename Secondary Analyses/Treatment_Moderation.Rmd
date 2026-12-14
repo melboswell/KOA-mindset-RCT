@@ -20,8 +20,15 @@ library(tidyverse)
 library(mediation)
 library(lavaan)
 library(multcomp)
+library(sandwich) # HC3 robust standard errors (already in renv.lock)
 library(knitr)
 select = dplyr::select
+
+# TRUE if a comma-separated multi-select response contains any of the given codes.
+# Exact matching avoids grepl() pitfalls such as "[1-2]" also matching code 10.
+has_code = function(x, codes) {
+  map_lgl(strsplit(as.character(x), ","), ~ any(.x %in% as.character(codes)))
+}
 
 # Next, reading the data
 GLAB = c("Mindset", "Education", "No-intervention")
@@ -48,11 +55,13 @@ df = read.csv("../deidentified_data.csv") %>%
                                TRUE ~ NA),
          minority = case_when(!(t1_race %in% c("6", "")) ~ 1,
                               TRUE ~ 0),
-         employed = case_when(grepl("[1-2]", t1_employment) ~ 1,
-                              TRUE ~ 0),
-         depression = case_when(grepl("10", t1_med.cond) ~ 1, 
-                                TRUE ~ 0),
+         # Employed full time (1), part time (2), or self-employed (8);
+         # "Prefer not to answer" (10) is not counted as employed
+         employed = as.numeric(has_code(t1_employment, c(1, 2, 8))),
+         depression = as.numeric(has_code(t1_med.cond, 10)),
          n_comorbid = lengths(strsplit(t1_med.cond, ",")),
+         # One participant has BMI = 0 (weight entered as 0): treat as missing
+         t1_bmi = if_else(t1_bmi <= 0, NA_real_, t1_bmi),
          Y_pase = t3_PASE_total - t1_PASE_total) %>%
   mutate(group = factor(group, levels = GLAB[c(3,2,1)]))
 ```
@@ -68,127 +77,302 @@ For the first set of moderation analysis, we regress exercise mindset at time po
 demo_vars = c("female", "minority", "employed", "t1_age")
 health_status = c("bilateral", "t1_bmi", "n_comorbid", "t1_pain", "t1_pain.time",
                   "t1_ASE_pain_avg", "t1_TSK_avg", "t1_PASE_total")
-names(demo_vars) = c("Female", "Racial/ethnic minority", "Employed", "Age")
+names(demo_vars) = c("Female", "Race/ethnicity other than White alone", "Employed", "Age")
 names(health_status) = c("Bilateral symptoms", "BMI", "# comorbidities",  
                          "Baseline Pain", "Symptom duration", "Baseline self-efficacy",
                          "Baseline fear of movement", "Baseline activity")
 
-# Standardize continuous variables, convert binary to factor
+# Standardize continuous variables, convert binary to factor.
+# unname() matters: with a named vector, across(all_of()) writes new columns named
+# after the labels ("Age", "BMI", ...) and leaves the original columns, which the
+# models use, unscaled.
 bin_vars = c(demo_vars[1:3], health_status[1])
 cont_vars = c(demo_vars[4], health_status[-c(1)])
 for_mod = df %>%
-  mutate(across(all_of(cont_vars), ~ scale(.x)[,1]),
-         across(all_of(bin_vars), ~ factor(.x))) %>%
+  mutate(across(all_of(unname(cont_vars)), ~ scale(.x)[,1]),
+         across(all_of(unname(bin_vars)), ~ factor(.x))) %>%
   mutate(group = factor(group, levels = c("Mindset", "Education", "No-intervention")))
 
-# Map over demographic variables and fit models
-demo_fits = imap(demo_vars, function(x, y){
-  # Model formula
-  form = as.formula(paste0("t2_PEM_avg ~ t1_PEM_avg + group*", x)) 
-  
-  # Fit OLS regression
-  mod = lm(form, data = for_mod)
-  
-  # Extract coefficients and p-values
+# Extract the treatment-by-moderator interaction terms from a fitted model.
+# Mindset is the reference arm, so coefficients are negated to read as the change in
+# the (Mindset - comparator) difference per unit of the moderator.
+tidy_int = function(mod) {
   coef_df = summary(mod)$coefficients
-  n_ests = nrow(coef_df)
-  
-  # Estimands are in the last two rows
-  return(data.frame(Var = y, 
-                    Comparator = c("Education", "None"),
-                    p_value = coef_df[c(n_ests-1, n_ests), 4],
-                    interaction = -coef_df[c(n_ests-1, n_ests), 1]))
-}) %>% list_rbind()
+  ci = confint(mod)
+  idx = grep(":", rownames(coef_df), fixed = TRUE) # interaction terms only
+  # R names the term "group...:x" or "x:group..." depending on whether x also
+  # appears earlier in the formula (e.g., as the baseline or a covariate)
+  parts = strsplit(rownames(coef_df)[idx], ":", fixed = TRUE)
+  data.frame(Term = map_chr(parts, ~ .x[!startsWith(.x, "group")]),
+             Comparator = if_else(map_chr(parts, ~ .x[startsWith(.x, "group")]) == "groupEducation",
+                                  "Education", "None"),
+             n = nobs(mod),
+             interaction = -coef_df[idx, 1],
+             lower = -ci[idx, 2], upper = -ci[idx, 1],
+             se = coef_df[idx, 2],
+             p_value = coef_df[idx, 4], row.names = NULL)
+}
 
-# Map over health status variables and fit models
-health_fits = imap(health_status, function(x, y){
-  # Model formula
-  form = as.formula(paste0("t2_PEM_avg ~ t1_PEM_avg + group*", x)) 
-  
-  # Fit OLS regression
-  mod = lm(form, data = for_mod) 
-  
-  # Extract coefficients and p-values
-  coef_df = summary(mod)$coefficients 
-  n_ests = nrow(coef_df)
-  
-  # Estimands are in the last two rows
-  return(data.frame(Var = y, 
-                    Comparator = c("Education", "None"),
-                    p_value = coef_df[c(n_ests-1, n_ests), 4],
-                    interaction = -coef_df[c(n_ests-1, n_ests), 1]))
-}) %>% list_rbind()
+# Fit one moderation model (moderator x, label y) and return its interactions
+fit_mod = function(x, y, data = for_mod, covars = "",
+                   outcome = "t2_PEM_avg", baseline = "t1_PEM_avg") {
+  form = as.formula(paste0(outcome, " ~ ", baseline, covars, " + group*", x))
+  mod = lm(form, data = data)
+  tidy_int(mod) %>%
+    mutate(Var = y, .before = 1) %>%
+    select(-Term)
+}
+
+# Map over demographic and health status variables and fit models
+demo_fits = imap(demo_vars, fit_mod) %>% list_rbind()
+health_fits = imap(health_status, fit_mod) %>% list_rbind()
 ```
 
 ## Multiplicity Adjustment
 
-We next adjust the p-values to account for multiple testing using Benjamini Hochberg and Bonferroni correction. Here, we collect the moderators into two groups for the purposes of multiple testing, those which are related to demographic features (gender, minority status, age, employment) and those related to prior health status and function.
+We next adjust the p-values to account for multiple testing using Benjamini Hochberg and Bonferroni correction. Here, we collect the moderators into two groups for the purposes of multiple testing, those which are related to demographic features (sex, race and ethnicity, age, employment) and those related to prior health status and function. Estimates for continuous moderators are per 1 SD; the binary moderators compare the coded group with the reference group.
 
 ```{r moderation_pvals}
-rbind(demo_fits, health_fits) %>%
-  mutate(Grouping = case_when(Var %in% names(demo_vars) ~ "Demographics", 
-                              TRUE ~ "Health Status")) %>%
-  group_by(Grouping) %>%
-  mutate(BH = p.adjust(p_value, method = "BH"), 
-         Bonferroni = p.adjust(p_value, method = "bonferroni")) %>%
-  arrange(p_value)
+add_mult = function(fits) {
+  fits %>%
+    mutate(Grouping = case_when(Var %in% names(demo_vars) ~ "Demographics",
+                                TRUE ~ "Health Status")) %>%
+    group_by(Grouping) %>%
+    mutate(BH = p.adjust(p_value, method = "BH"),
+           Bonferroni = p.adjust(p_value, method = "bonferroni")) %>%
+    ungroup()
+}
+unadj_res = add_mult(rbind(demo_fits, health_fits))
+unadj_res %>% arrange(p_value) %>% kable(digits = 4)
+```
+
+For the supplement, the same models in original units: age and symptom duration per 10 years, BMI per 5 kg/m^2^, PASE per 100 points, and pain, self-efficacy, fear of movement, and number of comorbidities per 1 point.
+
+```{r moderation_raw_units}
+for_raw = df %>%
+  mutate(t1_age = t1_age / 10, t1_bmi = t1_bmi / 5,
+         t1_pain.time = t1_pain.time / 10, t1_PASE_total = t1_PASE_total / 100,
+         across(all_of(unname(bin_vars)), ~ factor(.x))) %>%
+  mutate(group = factor(group, levels = c("Mindset", "Education", "No-intervention")))
+
+unadj_raw = imap(c(demo_vars, health_status), ~ fit_mod(.x, .y, data = for_raw)) %>%
+  list_rbind()
+unadj_raw %>% kable(digits = 4)
 ```
 
 Under Benjamini-Hochberg correction, baseline self-efficacy, fear of movement, and pain are statistically significant moderators of the treatment effect on exercise mindset regardless of reference group. Baseline activity additionally moderates the relationship, but only when the comparator is the no-intervention arm. Almost all of these interactions are still significant under the more conservative Bonferroni correction, with the exception of baseline fear of movement and pain relative to the no intervention comparison group.
 
 ## Adjusted Moderation Analyses
 
-We now adjust for several potential confounders as a sensitivity. We include depression status, baseline pain self efficacy, baseline other symptom self efficacy, and baseline OA mindset.
+We now adjust for several baseline covariates as a sensitivity analysis. Adding covariate main effects does not address confounding of the effect modification itself, so the manuscript calls these covariate-adjusted rather than confounder-adjusted models. We include depression status, baseline pain self efficacy, baseline other symptom self efficacy, and baseline OA mindset.
 
 ```{r adjusted_moderation}
-# Map over demographic variables and fit models
-demo_fits = imap(demo_vars, function(x, y){
-  # Model formula
-  form = as.formula(paste0("t2_PEM_avg ~ t1_PEM_avg + depression + t1_ASE_function_avg + t1_ASE_pain_avg + t1_OAcomp + group*", x)) 
-  
-  # Fit OLS regression
-  mod = lm(form, data = for_mod)
-  
-  # Extract coefficients and p-values
-  coef_df = summary(mod)$coefficients
-  n_ests = nrow(coef_df)
-  
-  # Estimands are in the last two rows
-  return(data.frame(Var = y, 
-                    Comparator = c("Education", "None"),
-                    p_value = coef_df[c(n_ests-1, n_ests), 4],
-                    interaction = -coef_df[c(n_ests-1, n_ests), 1]))
-}) %>% list_rbind()
+adj = " + depression + t1_ASE_function_avg + t1_ASE_pain_avg + t1_OAcomp"
 
-# Map over health status variables and fit models
-health_fits = imap(health_status, function(x, y){
-  # Model formula
-  form = as.formula(paste0("t2_PEM_avg ~ t1_PEM_avg + depression + t1_ASE_function_avg + t1_ASE_pain_avg + t1_OAcomp + group*", x)) 
-  
-  # Fit OLS regression
-  mod = lm(form, data = for_mod) 
-  
-  # Extract coefficients and p-values
-  coef_df = summary(mod)$coefficients 
-  n_ests = nrow(coef_df)
-  
-  # Estimands are in the last two rows
-  return(data.frame(Var = y, 
-                    Comparator = c("Education", "None"),
-                    p_value = coef_df[c(n_ests-1, n_ests), 4],
-                    interaction = -coef_df[c(n_ests-1, n_ests), 1]))
-}) %>% list_rbind()
+# Map over demographic and health status variables and fit models
+adj_res = imap(c(demo_vars, health_status), ~ fit_mod(.x, .y, covars = adj)) %>%
+  list_rbind() %>%
+  add_mult()
+adj_res %>% arrange(p_value) %>% kable(digits = 4)
 
-rbind(demo_fits, health_fits) %>%
-  mutate(Grouping = case_when(Var %in% names(demo_vars) ~ "Demographics", 
-                              TRUE ~ "Health Status")) %>%
-  group_by(Grouping) %>%
-  mutate(BH = p.adjust(p_value, method = "BH"), 
-         Bonferroni = p.adjust(p_value, method = "bonferroni")) %>%
-  arrange(p_value)
+# Original units, for the supplement
+adj_raw = imap(c(demo_vars, health_status),
+               ~ fit_mod(.x, .y, data = for_raw, covars = adj)) %>%
+  list_rbind()
+adj_raw %>% kable(digits = 4)
 ```
 
-After confounder adjustment, results remain qualitatively similar. Baseline self-efficacy, fear of movement, and pain are statistically significant moderators of the treatment effect on exercise mindset regardless of reference group under Benjamini-Hochberg adjustment. Only baseline pain compared to the no intervention group is not still significant after the more conservative Bonferroni adjustment. Notably, baseline activity is not significant under any level of correction after incorporating confounders.
+After covariate adjustment, results remain qualitatively similar. Baseline self-efficacy, fear of movement, and pain are statistically significant moderators of the treatment effect on exercise mindset regardless of reference group under Benjamini-Hochberg adjustment. Only baseline pain compared to the no intervention group is not still significant after the more conservative Bonferroni adjustment (Bonferroni p = 0.11). Baseline activity also remains a significant moderator relative to the no intervention arm (BH p = 0.006, Bonferroni p = 0.035), but not relative to education (BH p = 0.18).
+
+## Additional Analyses for the Manuscript
+
+The chunks below produce the remaining numbers reported in the manuscript and supplement. Unless stated otherwise, they focus on the three consistent moderators: baseline pain self-efficacy, fear of movement, and pain.
+
+### Baseline characteristics (Table 1)
+
+```{r table1}
+msd = function(v) sprintf("%.1f (%.1f)", mean(v, na.rm = TRUE), sd(v, na.rm = TRUE))
+npct = function(v) sprintf("%d (%.1f)", sum(v, na.rm = TRUE), 100 * mean(v, na.rm = TRUE))
+race_codes = c("American Indian or Alaska Native" = 1, "Asian" = 2,
+               "Black or African American" = 3, "Hispanic or Latino/a" = 5,
+               "White" = 6, "Other" = 7)
+table1_col = function(d) {
+  c("Age, mean (SD), years" = msd(d$t1_age),
+    "Female sex, n (%)" = npct(d$t1_sex == 1),
+    setNames(map_chr(race_codes, ~ npct(has_code(d$t1_race, .x))),
+             paste0("Race and ethnicity: ", names(race_codes), ", n (%)")),
+    "College degree or higher, n (%)" = npct(d$t1_degree == 4),
+    "Currently employed, n (%)" = npct(d$employed == 1),
+    "BMI, mean (SD), kg/m2" = msd(d$t1_bmi),
+    "Bilateral knee symptoms, n (%)" = npct(d$bilateral == 1),
+    "Symptom duration, median (IQR), years" =
+      sprintf("%.0f (%.0f-%.0f)", median(d$t1_pain.time),
+              quantile(d$t1_pain.time, 0.25), quantile(d$t1_pain.time, 0.75)),
+    "Number of comorbid conditions, mean (SD)" = msd(d$n_comorbid),
+    "Self-reported depression, n (%)" = npct(d$depression == 1),
+    "Knee pain intensity (NRS 0-10), mean (SD)" = msd(d$t1_pain),
+    "Pain self-efficacy (ASES 1-10), mean (SD)" = msd(d$t1_ASE_pain_avg),
+    "Other-symptoms self-efficacy (ASES 1-10), mean (SD)" = msd(d$t1_ASE_function_avg),
+    "Fear of movement (BFMS-OA 1-4), mean (SD)" = msd(d$t1_TSK_avg),
+    "Physical activity (PASE), mean (SD)" = msd(d$t1_PASE_total),
+    "Exercise mindset (1-4), mean (SD)" = msd(d$t1_PEM_avg),
+    "Exercise mindset postintervention (1-4), mean (SD)" = msd(d$t2_PEM_avg),
+    "OA mindset composite, mean (SD)" = msd(d$t1_OAcomp))
+}
+t1_groups = c(GLAB, "Overall")
+table1 = sapply(t1_groups, function(g) {
+  table1_col(if (g == "Overall") df else filter(df, group == g))
+})
+colnames(table1) = paste0(t1_groups, " (n = ", c(table(df$group)[GLAB], nrow(df)), ")")
+kable(table1)
+```
+
+### Overall treatment effects
+
+```{r main_effects}
+main_eff = function(outcome, baseline) {
+  mod = lm(as.formula(paste0(outcome, " ~ ", baseline, " + group")), data = for_mod)
+  ci = confint(mod)
+  idx = grep("^group", names(coef(mod)))
+  data.frame(Outcome = outcome, Comparator = c("Education", "None"),
+             difference = -coef(mod)[idx], lower = -ci[idx, 2], upper = -ci[idx, 1],
+             p_value = summary(mod)$coefficients[idx, 4], row.names = NULL)
+}
+main_res = rbind(main_eff("t2_PEM_avg", "t1_PEM_avg"), main_eff("t3_PEM_avg", "t1_PEM_avg"))
+main_res %>% kable(digits = 4)
+```
+
+### Conditional treatment effects
+
+Estimated difference between the mindset intervention and each comparator at 1 SD below the mean, the mean, and 1 SD above the mean of each consistent moderator, from the primary and covariate-adjusted models.
+
+```{r conditional_effects}
+key3 = c("Baseline self-efficacy" = "t1_ASE_pain_avg",
+         "Baseline fear of movement" = "t1_TSK_avg",
+         "Baseline Pain" = "t1_pain")
+
+cond_eff = function(x, y, covars = "") {
+  mod = lm(as.formula(paste0("t2_PEM_avg ~ t1_PEM_avg", covars, " + group*", x)),
+           data = for_mod)
+  b = coef(mod); V = vcov(mod); q = qt(0.975, mod$df.residual)
+  expand_grid(Comparator = c("Education", "No-intervention"), z = c(-1, 0, 1)) %>%
+    pmap(function(Comparator, z) {
+      # Mindset - comparator at moderator = z SD: -(b_group + z * b_group:x)
+      L = setNames(rep(0, length(b)), names(b))
+      L[paste0("group", Comparator)] = -1
+      L[intersect(names(b), c(paste0("group", Comparator, ":", x),
+                              paste0(x, ":group", Comparator)))] = -z
+      est = sum(L * b); se = sqrt(drop(t(L) %*% V %*% L))
+      data.frame(Var = y, Comparator = Comparator, level_SD = z,
+                 moderator_value = mean(df[[x]]) + z * sd(df[[x]]),
+                 difference = est, lower = est - q * se, upper = est + q * se,
+                 p_value = 2 * pt(-abs(est / se), mod$df.residual))
+    }) %>% list_rbind()
+}
+cond_unadj = imap(key3, cond_eff) %>% list_rbind()
+cond_adj = imap(key3, ~ cond_eff(.x, .y, covars = adj)) %>% list_rbind()
+cond_unadj %>% kable(digits = 3)
+cond_adj %>% kable(digits = 3)
+```
+
+### Robustness of the three consistent moderators
+
+```{r robustness}
+# (a) HC3 heteroskedasticity-robust standard errors
+hc3_res = imap(key3, function(x, y) {
+  mod = lm(as.formula(paste0("t2_PEM_avg ~ t1_PEM_avg + group*", x)), data = for_mod)
+  idx = grep(":", names(coef(mod)), fixed = TRUE)
+  se_hc3 = sqrt(diag(vcovHC(mod, type = "HC3")))[idx]
+  data.frame(Var = y, Comparator = c("Education", "None"),
+             interaction = -coef(mod)[idx], se_model = summary(mod)$coefficients[idx, 2],
+             se_HC3 = se_hc3,
+             p_HC3 = 2 * pt(-abs(coef(mod)[idx] / se_hc3), mod$df.residual),
+             row.names = NULL)
+}) %>% list_rbind()
+hc3_res %>% kable(digits = 4)
+
+# (b) Mutual adjustment: all three interactions in one model, plus a joint F test
+mutual = lm(t2_PEM_avg ~ t1_PEM_avg + group*(t1_ASE_pain_avg + t1_TSK_avg + t1_pain),
+            data = for_mod)
+no_int = lm(t2_PEM_avg ~ t1_PEM_avg + group + t1_ASE_pain_avg + t1_TSK_avg + t1_pain,
+            data = for_mod)
+mutual_res = tidy_int(mutual)
+mutual_res %>% kable(digits = 4)
+mutual_joint = anova(no_int, mutual)
+mutual_joint
+
+# Correlations among the moderators, baseline activity, and baseline exercise mindset
+cor(df[, c(unname(key3), "t1_PASE_total", "t1_PEM_avg")]) %>% round(2)
+
+# (c) Baseline exercise mindset as a moderator, then added to each moderator model
+for_pem = for_mod %>% mutate(z_PEM = scale(t1_PEM_avg)[,1])
+pem_res = tidy_int(lm(t2_PEM_avg ~ group*z_PEM, data = for_pem))
+pem_res %>% kable(digits = 4)
+pem_adj_res = imap(key3, function(x, y) {
+  mod = lm(as.formula(paste0("t2_PEM_avg ~ group*z_PEM + group*", x)), data = for_pem)
+  tidy_int(mod) %>% filter(Term == x) %>% mutate(Var = y, .before = 1) %>% select(-Term)
+}) %>% list_rbind()
+pem_adj_res %>% kable(digits = 4)
+```
+
+### Other outcomes
+
+The same interaction models for the postintervention OA mindset composite and for 1-month outcomes, each adjusted for its own baseline value.
+
+```{r other_outcomes}
+other_outcomes = tribble(
+  ~Outcome, ~outcome, ~baseline,
+  "OA mindset composite, postintervention", "t2_OAcomp", "t1_OAcomp",
+  "Exercise mindset, 1 month", "t3_PEM_avg", "t1_PEM_avg",
+  "Physical activity (PASE), 1 month", "t3_PASE_total", "t1_PASE_total",
+  "Pain self-efficacy (ASES), 1 month", "t3_ASE_pain_avg", "t1_ASE_pain_avg",
+  "Fear of movement (BFMS-OA), 1 month", "t3_TSK_avg", "t1_TSK_avg",
+  "Pain intensity (NRS), 1 month", "t3_pain", "t1_pain")
+other_res = pmap(other_outcomes, function(Outcome, outcome, baseline) {
+  imap(key3, ~ fit_mod(.x, .y, outcome = outcome, baseline = baseline)) %>%
+    list_rbind() %>%
+    mutate(Outcome = Outcome, .before = 1)
+}) %>% list_rbind()
+other_res %>% kable(digits = 4)
+```
+
+### Minimal detectable interaction
+
+Approximate interaction detectable with 80% power at two-sided alpha = 0.05, computed as 2.80 times the mean standard error of the per-SD interaction terms for the continuous moderators in the primary models.
+
+```{r mde}
+mde = 2.80 * mean(unadj_res$se[unadj_res$Var %in% names(cont_vars)])
+mde
+```
+
+### Completers versus non-completers
+
+Baseline data for all randomized participants (enrolled_participants.csv, which has no group assignment) are used to compare the 408 participants with outcome data with the 50 who did not complete the 1-month assessment.
+
+```{r attrition}
+enrolled = read.csv("../enrolled_participants.csv") %>%
+  mutate(t1_bmi = if_else(t1_bmi <= 0, NA_real_, t1_bmi))
+attr_cont = c("Age" = "t1_age", "Pain intensity" = "t1_pain",
+              "Pain self-efficacy" = "t1_ASE_pain_avg", "BMI" = "t1_bmi",
+              "Symptom duration" = "t1_pain.time", "Number of comorbidities" = "n_comorbid")
+attr_bin = c("Female" = "t1_sex_1", "Bilateral symptoms" = "t1_uni.bi_5",
+             "White (selected)" = "t1_race_6", "Employed full time" = "t1_employment_1")
+enrolled$n_comorbid = rowSums(select(enrolled, starts_with("t1_med.cond_")))
+attrition = rbind(
+  imap(attr_cont, function(x, y) {
+    data.frame(Characteristic = y,
+               Completers = msd(enrolled[[x]][enrolled$complete == 1]),
+               Noncompleters = msd(enrolled[[x]][enrolled$complete == 0]),
+               p_value = t.test(enrolled[[x]] ~ enrolled$complete)$p.value)
+  }) %>% list_rbind(),
+  imap(attr_bin, function(x, y) {
+    data.frame(Characteristic = y,
+               Completers = npct(enrolled[[x]][enrolled$complete == 1] == 1),
+               Noncompleters = npct(enrolled[[x]][enrolled$complete == 0] == 1),
+               p_value = chisq.test(table(enrolled$complete, enrolled[[x]]))$p.value)
+  }) %>% list_rbind())
+attrition %>% kable(digits = 3)
+```
 
 # Analysis 2 - Heterogeneity of Treatment Effects
 
@@ -279,5 +463,78 @@ suit_df %>%
 ```
 
 We actually see very similar differences in the stratified ATE estimates according to the first principal component, indicating that the simpler suitability metric is likely capturing much of the same information.
+
+## Uncertainty and the Education Comparison
+
+For the manuscript, we repeat the tertile and enrollment-rule estimates for both comparators, add 95% bootstrap confidence intervals (4,000 resamples, drawn within each arm), and test the treatment-by-score interaction on the continuous score. As above, the score's z-scores, tertiles, and medians are computed within each pairwise comparison.
+
+```{r strata_uncertainty}
+set.seed(20261214)
+B = 4000
+
+# Difference in mean change in pain self-efficacy (Mindset - comparator), with a
+# percentile bootstrap CI that resamples within each arm
+boot_diff = function(d) {
+  a = d$Y_ASEp[d$Treat == "treat"]; b = d$Y_ASEp[d$Treat == "no"]
+  bs = replicate(B, mean(sample(a, replace = TRUE)) - mean(sample(b, replace = TRUE)))
+  data.frame(n_mindset = length(a), n_comparator = length(b),
+             difference = mean(a) - mean(b),
+             lower = unname(quantile(bs, 0.025)), upper = unname(quantile(bs, 0.975)))
+}
+
+suit_analysis = function(comp_id, comp_label) {
+  s = df %>%
+    filter(t2_Group.ID %in% c(1, comp_id)) %>%
+    mutate(Treat = case_when(t2_Group.ID == 1 ~ "treat", TRUE ~ "no"),
+           z_t1_pain = scale(t1_pain)[,1],
+           z_t1_PASE_total = scale(t1_PASE_total)[,1],
+           z_t1_ASE_pain_avg = scale(t1_ASE_pain_avg)[,1],
+           suitability = z_t1_pain - z_t1_PASE_total - z_t1_ASE_pain_avg,
+           Strata = factor(c("Low", "Mid", "High")[ntile(suitability, 3)],
+                           levels = c("Low", "Mid", "High")),
+           pain_thresh = t1_pain >= median(t1_pain),
+           selfeff_thresh = t1_ASE_pain_avg <= median(t1_ASE_pain_avg),
+           activ_thresh = t1_PASE_total <= median(t1_PASE_total))
+
+  tertiles = s %>%
+    group_by(Strata) %>%
+    group_modify(~ mutate(boot_diff(.x),
+                          mean_pain = mean(.x$t1_pain),
+                          mean_ASE_pain = mean(.x$t1_ASE_pain_avg),
+                          mean_PASE = mean(.x$t1_PASE_total))) %>%
+    ungroup() %>%
+    mutate(Comparator = comp_label, .before = 1)
+
+  rules = list("All eligible" = rep(TRUE, nrow(s)),
+               "High pain & low self-efficacy" = s$pain_thresh & s$selfeff_thresh,
+               "All three" = s$pain_thresh & s$selfeff_thresh & s$activ_thresh)
+  enrollment = imap(rules, ~ boot_diff(s[.x, ]) %>%
+                      mutate(Rule = .y, Qualifying_Percent = 100 * mean(.x), .before = 1)) %>%
+    list_rbind() %>%
+    mutate(Comparator = comp_label, .before = 1)
+
+  # Continuous test: change score, and ANCOVA on the 1-month value
+  s$z_suit = scale(s$suitability)[,1]
+  m_change = lm(Y_ASEp ~ Treat * z_suit, data = s)
+  m_ancova = lm(t3_ASE_pain_avg ~ t1_ASE_pain_avg + Treat * z_suit, data = s)
+  interaction = map(list("Change score" = m_change, "ANCOVA" = m_ancova), function(m) {
+    data.frame(estimate = coef(m)["Treattreat:z_suit"],
+               lower = confint(m)["Treattreat:z_suit", 1],
+               upper = confint(m)["Treattreat:z_suit", 2],
+               p_value = summary(m)$coefficients["Treattreat:z_suit", 4])
+  }) %>% list_rbind(names_to = "Model") %>%
+    mutate(Comparator = comp_label, .before = 1)
+  rownames(interaction) = NULL
+
+  list(tertiles = tertiles, enrollment = enrollment, interaction = interaction)
+}
+
+suit_res = list(suit_analysis(3, "None"), suit_analysis(2, "Education"))
+map(suit_res, "tertiles") %>% list_rbind() %>% kable(digits = 3)
+map(suit_res, "enrollment") %>% list_rbind() %>% kable(digits = 3)
+map(suit_res, "interaction") %>% list_rbind() %>% kable(digits = 4)
+```
+
+Relative to no intervention, the advantage in 1-month change in pain self-efficacy rises from 0.53 points in the low tertile to 2.12 points in the high tertile, and the continuous interaction is significant (0.67 per SD of the score, p < 0.001). Relative to education, the pattern is similar (0.45 to 1.27 points), but the continuous interaction is not significant (0.35 per SD, p = 0.06).
 
 
