@@ -70,7 +70,7 @@ df = read.csv("../deidentified_data.csv") %>%
 
 ## Unadjusted Moderation Analyses
 
-For the first set of moderation analysis, we regress exercise mindset at time point 2 onto baseline exercise mindset and the interaction between the intervention group and a chosen potential moderator. Models are fit for each potential moderator independently, extracting the corresponding interaction estimates and p-values. We leverage linear regression throughout for simplicity, as no boundary effects were observed. For this set of models, we do not adjust for confounders, instead relying upon the randomization from the original trial. We will assess the impact of adjusting for confounders later.
+There are two co-primary outcomes, both registered primary outcomes of the parent trial (NCT05698368) and both measured at time point 2: exercise mindset and OA mindset. OA mindset is the composite of the three registered Illness Mindset Inventory subscales (manageable + opportunity - catastrophe), the same composite used as the mediator in the treatment pathways analysis. For each outcome, we regress the time point 2 value onto its baseline value and the interaction between the intervention group and a chosen potential moderator. Models are fit for each potential moderator independently, extracting the corresponding interaction estimates and p-values. We leverage linear regression throughout for simplicity, as no boundary effects were observed. For this set of models, we do not adjust for confounders, instead relying upon the randomization from the original trial. We will assess the impact of adjusting for baseline covariates later.
 
 ```{r moderation_models}
 # Variables of interest
@@ -78,9 +78,10 @@ demo_vars = c("female", "minority", "employed", "t1_age")
 health_status = c("bilateral", "t1_bmi", "n_comorbid", "t1_pain", "t1_pain.time",
                   "t1_ASE_pain_avg", "t1_TSK_avg", "t1_PASE_total")
 names(demo_vars) = c("Female", "Race/ethnicity other than White alone", "Employed", "Age")
-names(health_status) = c("Bilateral symptoms", "BMI", "# comorbidities",  
+names(health_status) = c("Bilateral symptoms", "BMI", "# comorbidities",
                          "Baseline Pain", "Symptom duration", "Baseline self-efficacy",
                          "Baseline fear of movement", "Baseline activity")
+all_mods = c(demo_vars, health_status)
 
 # Standardize continuous variables, convert binary to factor.
 # unname() matters: with a named vector, across(all_of()) writes new columns named
@@ -92,6 +93,11 @@ for_mod = df %>%
   mutate(across(all_of(unname(cont_vars)), ~ scale(.x)[,1]),
          across(all_of(unname(bin_vars)), ~ factor(.x))) %>%
   mutate(group = factor(group, levels = c("Mindset", "Education", "No-intervention")))
+
+# Co-primary outcomes, each adjusted for its own baseline value
+primary = tribble(~Outcome, ~outcome, ~baseline,
+                  "Exercise mindset", "t2_PEM_avg", "t1_PEM_avg",
+                  "OA mindset", "t2_OAcomp", "t1_OAcomp")
 
 # Extract the treatment-by-moderator interaction terms from a fitted model.
 # Mindset is the reference arm, so coefficients are negated to read as the change in
@@ -123,14 +129,22 @@ fit_mod = function(x, y, data = for_mod, covars = "",
     select(-Term)
 }
 
-# Map over demographic and health status variables and fit models
-demo_fits = imap(demo_vars, fit_mod) %>% list_rbind()
-health_fits = imap(health_status, fit_mod) %>% list_rbind()
+# Fit every moderator for every outcome in a table of outcomes
+fit_screen = function(outcomes = primary, data = for_mod, covars = "", mods = all_mods) {
+  pmap(outcomes, function(Outcome, outcome, baseline) {
+    imap(mods, ~ fit_mod(.x, .y, data = data, covars = covars,
+                         outcome = outcome, baseline = baseline)) %>%
+      list_rbind() %>%
+      mutate(Outcome = Outcome, .before = 1)
+  }) %>% list_rbind()
+}
+
+unadj_fits = fit_screen()
 ```
 
 ## Multiplicity Adjustment
 
-We next adjust the p-values to account for multiple testing using Benjamini Hochberg and Bonferroni correction. Here, we collect the moderators into two groups for the purposes of multiple testing, those which are related to demographic features (sex, race and ethnicity, age, employment) and those related to prior health status and function. Estimates for continuous moderators are per 1 SD; the binary moderators compare the coded group with the reference group.
+We next adjust the p-values to account for multiple testing using Benjamini Hochberg and Bonferroni correction. Here, we collect the moderators into two groups for the purposes of multiple testing, those which are related to demographic features (sex, race and ethnicity, age, employment) and those related to prior health status and function. Because the two outcomes are co-primary, each group pools the tests for both outcomes (16 demographic and 32 health status tests). Estimates for continuous moderators are per 1 SD of the moderator, in the outcome's own units; the binary moderators compare the coded group with the reference group.
 
 ```{r moderation_pvals}
 add_mult = function(fits) {
@@ -142,8 +156,8 @@ add_mult = function(fits) {
            Bonferroni = p.adjust(p_value, method = "bonferroni")) %>%
     ungroup()
 }
-unadj_res = add_mult(rbind(demo_fits, health_fits))
-unadj_res %>% arrange(p_value) %>% kable(digits = 4)
+unadj_res = add_mult(unadj_fits)
+unadj_res %>% arrange(Outcome, p_value) %>% kable(digits = 4)
 ```
 
 For the supplement, the same models in original units: age and symptom duration per 10 years, BMI per 5 kg/m^2^, PASE per 100 points, and pain, self-efficacy, fear of movement, and number of comorbidities per 1 point.
@@ -155,38 +169,54 @@ for_raw = df %>%
          across(all_of(unname(bin_vars)), ~ factor(.x))) %>%
   mutate(group = factor(group, levels = c("Mindset", "Education", "No-intervention")))
 
-unadj_raw = imap(c(demo_vars, health_status), ~ fit_mod(.x, .y, data = for_raw)) %>%
-  list_rbind()
+unadj_raw = fit_screen(data = for_raw)
 unadj_raw %>% kable(digits = 4)
 ```
 
-Under Benjamini-Hochberg correction, baseline self-efficacy, fear of movement, and pain are statistically significant moderators of the treatment effect on exercise mindset regardless of reference group. Baseline activity additionally moderates the relationship, but only when the comparator is the no-intervention arm. Almost all of these interactions are still significant under the more conservative Bonferroni correction, with the exception of baseline fear of movement and pain relative to the no intervention comparison group.
+**Exercise mindset.** Under Benjamini-Hochberg correction (pooled across both outcomes), baseline self-efficacy, fear of movement, and pain are statistically significant moderators of the treatment effect on exercise mindset regardless of reference group (BH p = 0.015 to 0.044). Baseline activity additionally moderates the effect, but only when the comparator is the no-intervention arm (BH p = 0.015). With the pooled Bonferroni correction, only baseline activity relative to no intervention remains significant (p = 0.047).
+
+**OA mindset.** No moderator is significant for both comparators. Higher baseline pain (BH p = 0.015) and shorter symptom duration (BH p = 0.032) are associated with a larger advantage over no intervention, but not over education (BH p = 0.089 for both). No interaction survives Bonferroni correction.
 
 ## Adjusted Moderation Analyses
 
-We now adjust for several baseline covariates as a sensitivity analysis. Adding covariate main effects does not address confounding of the effect modification itself, so the manuscript calls these covariate-adjusted rather than confounder-adjusted models. We include depression status, baseline pain self efficacy, baseline other symptom self efficacy, and baseline OA mindset.
+We now adjust for several baseline covariates as a sensitivity analysis. Adding covariate main effects does not address confounding of the effect modification itself, so the manuscript calls these covariate-adjusted rather than confounder-adjusted models. We include depression status, baseline pain self efficacy, baseline other symptom self efficacy, and baseline OA mindset, for both outcomes (for the OA mindset outcome, baseline OA mindset is already in the model).
 
 ```{r adjusted_moderation}
 adj = " + depression + t1_ASE_function_avg + t1_ASE_pain_avg + t1_OAcomp"
 
-# Map over demographic and health status variables and fit models
-adj_res = imap(c(demo_vars, health_status), ~ fit_mod(.x, .y, covars = adj)) %>%
-  list_rbind() %>%
-  add_mult()
-adj_res %>% arrange(p_value) %>% kable(digits = 4)
+adj_res = fit_screen(covars = adj) %>% add_mult()
+adj_res %>% arrange(Outcome, p_value) %>% kable(digits = 4)
 
 # Original units, for the supplement
-adj_raw = imap(c(demo_vars, health_status),
-               ~ fit_mod(.x, .y, data = for_raw, covars = adj)) %>%
-  list_rbind()
+adj_raw = fit_screen(data = for_raw, covars = adj)
 adj_raw %>% kable(digits = 4)
 ```
 
-After covariate adjustment, results remain qualitatively similar. Baseline self-efficacy, fear of movement, and pain are statistically significant moderators of the treatment effect on exercise mindset regardless of reference group under Benjamini-Hochberg adjustment. Only baseline pain compared to the no intervention group is not still significant after the more conservative Bonferroni adjustment (Bonferroni p = 0.11). Baseline activity also remains a significant moderator relative to the no intervention arm (BH p = 0.006, Bonferroni p = 0.035), but not relative to education (BH p = 0.18).
+**Exercise mindset.** After covariate adjustment, baseline self-efficacy, fear of movement, and pain remain significant moderators for both comparators under BH correction (BH p = 0.009 to 0.024), and baseline activity remains significant relative to no intervention only (BH p = 0.010). Under Bonferroni correction, all three remain significant relative to education (p = 0.014 to 0.037) but not relative to no intervention (p = 0.050 to 0.22).
+
+**OA mindset.** Higher baseline pain is associated with a larger advantage over both comparators (BH p = 0.040 vs education and 0.009 vs no intervention). Greater fear of movement (BH p = 0.039) and shorter symptom duration (BH p = 0.021) are associated with a larger advantage over no intervention only. Only pain relative to no intervention survives Bonferroni correction (p = 0.044). Because pain was not significant relative to education in the unadjusted model (BH p = 0.089), no moderator meets the consistency rule for OA mindset.
+
+## Consistent Moderators
+
+A moderator is called consistent for an outcome if its interaction has BH-adjusted p < 0.05 for both comparators in both the unadjusted and covariate-adjusted models. This rule was fixed before the OA mindset results were examined. The additional analyses below are run for each outcome's consistent moderators.
+
+```{r consistent}
+consistent = unadj_res %>%
+  select(Outcome, Var, Comparator, BH_unadj = BH) %>%
+  inner_join(select(adj_res, Outcome, Var, Comparator, BH_adj = BH),
+             by = c("Outcome", "Var", "Comparator")) %>%
+  group_by(Outcome, Var) %>%
+  summarise(consistent = all(BH_unadj < 0.05 & BH_adj < 0.05), .groups = "drop") %>%
+  filter(consistent) %>%
+  mutate(x = unname(all_mods[Var])) %>%
+  left_join(primary, by = "Outcome") %>%
+  select(Outcome, outcome, baseline, Var, x)
+consistent %>% kable()
+```
 
 ## Additional Analyses for the Manuscript
 
-The chunks below produce the remaining numbers reported in the manuscript and supplement. Unless stated otherwise, they focus on the three consistent moderators: baseline pain self-efficacy, fear of movement, and pain.
+The chunks below produce the remaining numbers reported in the manuscript and supplement.
 
 ### Baseline characteristics (Table 1)
 
@@ -217,7 +247,8 @@ table1_col = function(d) {
     "Physical activity (PASE), mean (SD)" = msd(d$t1_PASE_total),
     "Exercise mindset (1-4), mean (SD)" = msd(d$t1_PEM_avg),
     "Exercise mindset postintervention (1-4), mean (SD)" = msd(d$t2_PEM_avg),
-    "OA mindset composite, mean (SD)" = msd(d$t1_OAcomp))
+    "OA mindset composite, mean (SD)" = msd(d$t1_OAcomp),
+    "OA mindset composite postintervention, mean (SD)" = msd(d$t2_OAcomp))
 }
 t1_groups = c(GLAB, "Overall")
 table1 = sapply(t1_groups, function(g) {
@@ -229,6 +260,8 @@ kable(table1)
 
 ### Overall treatment effects
 
+Effects on each registered primary outcome and on the 1-month mindsets, adjusted for baseline.
+
 ```{r main_effects}
 main_eff = function(outcome, baseline) {
   mod = lm(as.formula(paste0(outcome, " ~ ", baseline, " + group")), data = for_mod)
@@ -238,52 +271,56 @@ main_eff = function(outcome, baseline) {
              difference = -coef(mod)[idx], lower = -ci[idx, 2], upper = -ci[idx, 1],
              p_value = summary(mod)$coefficients[idx, 4], row.names = NULL)
 }
-main_res = rbind(main_eff("t2_PEM_avg", "t1_PEM_avg"), main_eff("t3_PEM_avg", "t1_PEM_avg"))
+main_res = map2(c("t2_PEM_avg", "t2_OAcomp", "t3_PEM_avg", "t3_OAcomp", "t3_pain", "t3_PASE_total"),
+                c("t1_PEM_avg", "t1_OAcomp", "t1_PEM_avg", "t1_OAcomp", "t1_pain", "t1_PASE_total"),
+                main_eff) %>% list_rbind()
 main_res %>% kable(digits = 4)
 ```
 
 ### Conditional treatment effects
 
-Estimated difference between the mindset intervention and each comparator at 1 SD below the mean, the mean, and 1 SD above the mean of each consistent moderator, from the primary and covariate-adjusted models.
+Estimated difference between the mindset intervention and each comparator at 1 SD below the mean, the mean, and 1 SD above the mean of each consistent continuous moderator (or at each level of a consistent binary moderator), from the primary and covariate-adjusted models.
 
 ```{r conditional_effects}
-key3 = c("Baseline self-efficacy" = "t1_ASE_pain_avg",
-         "Baseline fear of movement" = "t1_TSK_avg",
-         "Baseline Pain" = "t1_pain")
-
-cond_eff = function(x, y, covars = "") {
-  mod = lm(as.formula(paste0("t2_PEM_avg ~ t1_PEM_avg", covars, " + group*", x)),
+cond_eff = function(Outcome, outcome, baseline, Var, x, covars = "") {
+  mod = lm(as.formula(paste0(outcome, " ~ ", baseline, covars, " + group*", x)),
            data = for_mod)
   b = coef(mod); V = vcov(mod); q = qt(0.975, mod$df.residual)
-  expand_grid(Comparator = c("Education", "No-intervention"), z = c(-1, 0, 1)) %>%
+  binary = x %in% bin_vars
+  expand_grid(Comparator = c("Education", "No-intervention"),
+              z = if (binary) c(0, 1) else c(-1, 0, 1)) %>%
     pmap(function(Comparator, z) {
-      # Mindset - comparator at moderator = z SD: -(b_group + z * b_group:x)
+      # Mindset - comparator at moderator = z: -(b_group + z * b_group:x)
+      g = paste0("group", Comparator)
+      gx = names(b)[map_lgl(strsplit(names(b), ":", fixed = TRUE),
+                            ~ length(.x) == 2 && g %in% .x)]
       L = setNames(rep(0, length(b)), names(b))
-      L[paste0("group", Comparator)] = -1
-      L[intersect(names(b), c(paste0("group", Comparator, ":", x),
-                              paste0(x, ":group", Comparator)))] = -z
+      L[g] = -1
+      L[gx] = -z
       est = sum(L * b); se = sqrt(drop(t(L) %*% V %*% L))
-      data.frame(Var = y, Comparator = Comparator, level_SD = z,
-                 moderator_value = mean(df[[x]]) + z * sd(df[[x]]),
+      data.frame(Outcome = Outcome, Var = Var,
+                 Comparator = if_else(Comparator == "Education", "Education", "None"),
+                 level = z,
+                 moderator_value = if (binary) z else mean(df[[x]], na.rm = TRUE) + z * sd(df[[x]], na.rm = TRUE),
                  difference = est, lower = est - q * se, upper = est + q * se,
                  p_value = 2 * pt(-abs(est / se), mod$df.residual))
     }) %>% list_rbind()
 }
-cond_unadj = imap(key3, cond_eff) %>% list_rbind()
-cond_adj = imap(key3, ~ cond_eff(.x, .y, covars = adj)) %>% list_rbind()
+cond_unadj = pmap(consistent, cond_eff) %>% list_rbind()
+cond_adj = pmap(consistent, cond_eff, covars = adj) %>% list_rbind()
 cond_unadj %>% kable(digits = 3)
 cond_adj %>% kable(digits = 3)
 ```
 
-### Robustness of the three consistent moderators
+### Robustness of the consistent moderators
 
 ```{r robustness}
-# (a) HC3 heteroskedasticity-robust standard errors
-hc3_res = imap(key3, function(x, y) {
-  mod = lm(as.formula(paste0("t2_PEM_avg ~ t1_PEM_avg + group*", x)), data = for_mod)
+# (a) HC3 heteroskedasticity-robust standard errors (t tests, as lmtest::coeftest)
+hc3_res = pmap(consistent, function(Outcome, outcome, baseline, Var, x) {
+  mod = lm(as.formula(paste0(outcome, " ~ ", baseline, " + group*", x)), data = for_mod)
   idx = grep(":", names(coef(mod)), fixed = TRUE)
   se_hc3 = sqrt(diag(vcovHC(mod, type = "HC3")))[idx]
-  data.frame(Var = y, Comparator = c("Education", "None"),
+  data.frame(Outcome = Outcome, Var = Var, Comparator = c("Education", "None"),
              interaction = -coef(mod)[idx], se_model = summary(mod)$coefficients[idx, 2],
              se_HC3 = se_hc3,
              p_HC3 = 2 * pt(-abs(coef(mod)[idx] / se_hc3), mod$df.residual),
@@ -291,58 +328,111 @@ hc3_res = imap(key3, function(x, y) {
 }) %>% list_rbind()
 hc3_res %>% kable(digits = 4)
 
-# (b) Mutual adjustment: all three interactions in one model, plus a joint F test
-mutual = lm(t2_PEM_avg ~ t1_PEM_avg + group*(t1_ASE_pain_avg + t1_TSK_avg + t1_pain),
-            data = for_mod)
-no_int = lm(t2_PEM_avg ~ t1_PEM_avg + group + t1_ASE_pain_avg + t1_TSK_avg + t1_pain,
-            data = for_mod)
-mutual_res = tidy_int(mutual)
+# (b) Mutual adjustment: each outcome's consistent moderators in one model, with a
+# joint F test of all their interactions (needs at least 2 consistent moderators)
+mutual = consistent %>%
+  group_by(Outcome, outcome, baseline) %>%
+  filter(n() >= 2) %>%
+  summarise(xs = list(x), labels = list(Var), .groups = "drop") %>%
+  pmap(function(Outcome, outcome, baseline, xs, labels) {
+    full = lm(as.formula(paste0(outcome, " ~ ", baseline, " + group*(",
+                                paste(xs, collapse = " + "), ")")), data = for_mod)
+    reduced = lm(as.formula(paste0(outcome, " ~ ", baseline, " + group + ",
+                                   paste(xs, collapse = " + "))), data = for_mod)
+    list(estimates = tidy_int(full) %>%
+           mutate(Outcome = Outcome, Var = labels[match(Term, xs)], .before = 1),
+         joint_p = data.frame(Outcome = Outcome, joint_F_p = anova(reduced, full)$`Pr(>F)`[2]))
+  })
+mutual_res = map(mutual, "estimates") %>% list_rbind()
+mutual_joint = map(mutual, "joint_p") %>% list_rbind()
 mutual_res %>% kable(digits = 4)
-mutual_joint = anova(no_int, mutual)
-mutual_joint
+mutual_joint %>% kable(digits = 4)
 
-# Correlations among the moderators, baseline activity, and baseline exercise mindset
-cor(df[, c(unname(key3), "t1_PASE_total", "t1_PEM_avg")]) %>% round(2)
+# Correlations among the moderators, baseline activity, and baseline mindsets
+cor(df[, c(unique(consistent$x), "t1_PASE_total", "t1_PEM_avg", "t1_OAcomp")],
+    use = "pairwise.complete.obs") %>% round(2)
 
-# (c) Baseline exercise mindset as a moderator, then added to each moderator model
-for_pem = for_mod %>% mutate(z_PEM = scale(t1_PEM_avg)[,1])
-pem_res = tidy_int(lm(t2_PEM_avg ~ group*z_PEM, data = for_pem))
-pem_res %>% kable(digits = 4)
-pem_adj_res = imap(key3, function(x, y) {
-  mod = lm(as.formula(paste0("t2_PEM_avg ~ group*z_PEM + group*", x)), data = for_pem)
-  tidy_int(mod) %>% filter(Term == x) %>% mutate(Var = y, .before = 1) %>% select(-Term)
-}) %>% list_rbind()
-pem_adj_res %>% kable(digits = 4)
-```
-
-### Other outcomes
-
-The same interaction models for the postintervention OA mindset composite and for 1-month outcomes, each adjusted for its own baseline value.
-
-```{r other_outcomes}
-other_outcomes = tribble(
-  ~Outcome, ~outcome, ~baseline,
-  "OA mindset composite, postintervention", "t2_OAcomp", "t1_OAcomp",
-  "Exercise mindset, 1 month", "t3_PEM_avg", "t1_PEM_avg",
-  "Physical activity (PASE), 1 month", "t3_PASE_total", "t1_PASE_total",
-  "Pain self-efficacy (ASES), 1 month", "t3_ASE_pain_avg", "t1_ASE_pain_avg",
-  "Fear of movement (BFMS-OA), 1 month", "t3_TSK_avg", "t1_TSK_avg",
-  "Pain intensity (NRS), 1 month", "t3_pain", "t1_pain")
-other_res = pmap(other_outcomes, function(Outcome, outcome, baseline) {
-  imap(key3, ~ fit_mod(.x, .y, outcome = outcome, baseline = baseline)) %>%
-    list_rbind() %>%
+# (c) The outcome's own baseline as a moderator ("room to improve"), then added to
+# each consistent moderator model
+for_base = for_mod %>%
+  mutate(z_base_t2_PEM_avg = scale(t1_PEM_avg)[,1],
+         z_base_t2_OAcomp = scale(t1_OAcomp)[,1])
+base_res = pmap(primary, function(Outcome, outcome, baseline) {
+  zb = paste0("z_base_", outcome)
+  tidy_int(lm(as.formula(paste0(outcome, " ~ group*", zb)), data = for_base)) %>%
     mutate(Outcome = Outcome, .before = 1)
 }) %>% list_rbind()
+base_res %>% kable(digits = 4)
+base_adj_res = pmap(consistent, function(Outcome, outcome, baseline, Var, x) {
+  zb = paste0("z_base_", outcome)
+  mod = lm(as.formula(paste0(outcome, " ~ group*", zb, " + group*", x)), data = for_base)
+  tidy_int(mod) %>% filter(Term != zb) %>%
+    mutate(Outcome = Outcome, Var = Var, .before = 1) %>% select(-Term)
+}) %>% list_rbind()
+base_adj_res %>% kable(digits = 4)
+```
+
+### Durability and related 1-month outcomes
+
+The consistent moderators applied to 1-month mindsets, pain self-efficacy, and fear of movement, each adjusted for its own baseline value.
+
+```{r other_outcomes}
+month1 = tribble(
+  ~Outcome, ~outcome, ~baseline,
+  "Exercise mindset, 1 month", "t3_PEM_avg", "t1_PEM_avg",
+  "OA mindset, 1 month", "t3_OAcomp", "t1_OAcomp",
+  "Pain self-efficacy (ASES), 1 month", "t3_ASE_pain_avg", "t1_ASE_pain_avg",
+  "Fear of movement (BFMS-OA), 1 month", "t3_TSK_avg", "t1_TSK_avg")
+key_mods = all_mods[all_mods %in% consistent$x]
+other_res = fit_screen(outcomes = month1, mods = key_mods)
 other_res %>% kable(digits = 4)
+```
+
+### Exploratory: 1-month pain and physical activity
+
+Pain intensity and physical activity at 1 month were also registered primary outcomes of the parent trial. As exploratory analyses, every moderator is tested for both, with BH and Bonferroni correction applied within the same two groups, pooled across these two outcomes.
+
+```{r pain_activity}
+pain_pase = tribble(
+  ~Outcome, ~outcome, ~baseline,
+  "Pain intensity (NRS), 1 month", "t3_pain", "t1_pain",
+  "Physical activity (PASE), 1 month", "t3_PASE_total", "t1_PASE_total")
+pain_pase_res = fit_screen(outcomes = pain_pase) %>% add_mult()
+pain_pase_res %>% arrange(Outcome, p_value) %>% kable(digits = 4)
+```
+
+### OA mindset subscales
+
+Descriptive only (no multiplicity correction): every moderator for each registered Illness Mindset Inventory subscale, to show which subscales drive the composite results.
+
+```{r subscales}
+subscales = tribble(
+  ~Outcome, ~outcome, ~baseline,
+  "OA is manageable", "t2_IMI_man", "t1_IMI_man",
+  "OA is an opportunity", "t2_IMI_opp", "t1_IMI_opp",
+  "OA is a catastrophe", "t2_IMI_cat", "t1_IMI_cat")
+subscale_res = fit_screen(outcomes = subscales)
+subscale_res %>% kable(digits = 4)
+
+# Internal consistency of the composite's three subscale scores (catastrophe reversed)
+psych_alpha = function(m) { k = ncol(m); k / (k - 1) * (1 - sum(apply(m, 2, var)) / var(rowSums(m))) }
+composite_alpha = psych_alpha(cbind(df$t1_IMI_man, df$t1_IMI_opp, 7 - df$t1_IMI_cat))
+composite_alpha
 ```
 
 ### Minimal detectable interaction
 
-Approximate interaction detectable with 80% power at two-sided alpha = 0.05, computed as 2.80 times the mean standard error of the per-SD interaction terms for the continuous moderators in the primary models.
+Approximate interaction detectable with 80% power at two-sided alpha = 0.05, computed as 2.80 times the mean standard error of the per-SD interaction terms for the continuous moderators in the primary models, for each outcome (in outcome units and in baseline-SD units of the outcome).
 
 ```{r mde}
-mde = 2.80 * mean(unadj_res$se[unadj_res$Var %in% names(cont_vars)])
-mde
+mde = unadj_res %>%
+  filter(Var %in% names(cont_vars)) %>%
+  group_by(Outcome) %>%
+  summarise(mde = 2.80 * mean(se)) %>%
+  mutate(outcome_sd = c("Exercise mindset" = sd(df$t1_PEM_avg),
+                        "OA mindset" = sd(df$t1_OAcomp))[Outcome],
+         mde_in_outcome_SD = mde / outcome_sd)
+mde %>% kable(digits = 3)
 ```
 
 ### Completers versus non-completers

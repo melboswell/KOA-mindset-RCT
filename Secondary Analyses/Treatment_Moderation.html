@@ -416,23 +416,29 @@ df = read.csv(&quot;../deidentified_data.csv&quot;) %&gt;%
 <h1>Analysis 1 - Moderators of the Treatment Effect</h1>
 <div id="unadjusted-moderation-analyses" class="section level2">
 <h2>Unadjusted Moderation Analyses</h2>
-<p>For the first set of moderation analysis, we regress exercise mindset
-at time point 2 onto baseline exercise mindset and the interaction
-between the intervention group and a chosen potential moderator. Models
-are fit for each potential moderator independently, extracting the
-corresponding interaction estimates and p-values. We leverage linear
-regression throughout for simplicity, as no boundary effects were
-observed. For this set of models, we do not adjust for confounders,
-instead relying upon the randomization from the original trial. We will
-assess the impact of adjusting for confounders later.</p>
+<p>There are two co-primary outcomes, both registered primary outcomes
+of the parent trial (NCT05698368) and both measured at time point 2:
+exercise mindset and OA mindset. OA mindset is the composite of the
+three registered Illness Mindset Inventory subscales (manageable +
+opportunity - catastrophe), the same composite used as the mediator in
+the treatment pathways analysis. For each outcome, we regress the time
+point 2 value onto its baseline value and the interaction between the
+intervention group and a chosen potential moderator. Models are fit for
+each potential moderator independently, extracting the corresponding
+interaction estimates and p-values. We leverage linear regression
+throughout for simplicity, as no boundary effects were observed. For
+this set of models, we do not adjust for confounders, instead relying
+upon the randomization from the original trial. We will assess the
+impact of adjusting for baseline covariates later.</p>
 <pre class="r"><code># Variables of interest
 demo_vars = c(&quot;female&quot;, &quot;minority&quot;, &quot;employed&quot;, &quot;t1_age&quot;)
 health_status = c(&quot;bilateral&quot;, &quot;t1_bmi&quot;, &quot;n_comorbid&quot;, &quot;t1_pain&quot;, &quot;t1_pain.time&quot;,
                   &quot;t1_ASE_pain_avg&quot;, &quot;t1_TSK_avg&quot;, &quot;t1_PASE_total&quot;)
 names(demo_vars) = c(&quot;Female&quot;, &quot;Race/ethnicity other than White alone&quot;, &quot;Employed&quot;, &quot;Age&quot;)
-names(health_status) = c(&quot;Bilateral symptoms&quot;, &quot;BMI&quot;, &quot;# comorbidities&quot;,  
+names(health_status) = c(&quot;Bilateral symptoms&quot;, &quot;BMI&quot;, &quot;# comorbidities&quot;,
                          &quot;Baseline Pain&quot;, &quot;Symptom duration&quot;, &quot;Baseline self-efficacy&quot;,
                          &quot;Baseline fear of movement&quot;, &quot;Baseline activity&quot;)
+all_mods = c(demo_vars, health_status)
 
 # Standardize continuous variables, convert binary to factor.
 # unname() matters: with a named vector, across(all_of()) writes new columns named
@@ -444,6 +450,11 @@ for_mod = df %&gt;%
   mutate(across(all_of(unname(cont_vars)), ~ scale(.x)[,1]),
          across(all_of(unname(bin_vars)), ~ factor(.x))) %&gt;%
   mutate(group = factor(group, levels = c(&quot;Mindset&quot;, &quot;Education&quot;, &quot;No-intervention&quot;)))
+
+# Co-primary outcomes, each adjusted for its own baseline value
+primary = tribble(~Outcome, ~outcome, ~baseline,
+                  &quot;Exercise mindset&quot;, &quot;t2_PEM_avg&quot;, &quot;t1_PEM_avg&quot;,
+                  &quot;OA mindset&quot;, &quot;t2_OAcomp&quot;, &quot;t1_OAcomp&quot;)
 
 # Extract the treatment-by-moderator interaction terms from a fitted model.
 # Mindset is the reference arm, so coefficients are negated to read as the change in
@@ -475,9 +486,17 @@ fit_mod = function(x, y, data = for_mod, covars = &quot;&quot;,
     select(-Term)
 }
 
-# Map over demographic and health status variables and fit models
-demo_fits = imap(demo_vars, fit_mod) %&gt;% list_rbind()
-health_fits = imap(health_status, fit_mod) %&gt;% list_rbind()</code></pre>
+# Fit every moderator for every outcome in a table of outcomes
+fit_screen = function(outcomes = primary, data = for_mod, covars = &quot;&quot;, mods = all_mods) {
+  pmap(outcomes, function(Outcome, outcome, baseline) {
+    imap(mods, ~ fit_mod(.x, .y, data = data, covars = covars,
+                         outcome = outcome, baseline = baseline)) %&gt;%
+      list_rbind() %&gt;%
+      mutate(Outcome = Outcome, .before = 1)
+  }) %&gt;% list_rbind()
+}
+
+unadj_fits = fit_screen()</code></pre>
 </div>
 <div id="multiplicity-adjustment" class="section level2">
 <h2>Multiplicity Adjustment</h2>
@@ -486,8 +505,11 @@ Benjamini Hochberg and Bonferroni correction. Here, we collect the
 moderators into two groups for the purposes of multiple testing, those
 which are related to demographic features (sex, race and ethnicity, age,
 employment) and those related to prior health status and function.
-Estimates for continuous moderators are per 1 SD; the binary moderators
-compare the coded group with the reference group.</p>
+Because the two outcomes are co-primary, each group pools the tests for
+both outcomes (16 demographic and 32 health status tests). Estimates for
+continuous moderators are per 1 SD of the moderator, in the outcome’s
+own units; the binary moderators compare the coded group with the
+reference group.</p>
 <pre class="r"><code>add_mult = function(fits) {
   fits %&gt;%
     mutate(Grouping = case_when(Var %in% names(demo_vars) ~ &quot;Demographics&quot;,
@@ -497,24 +519,26 @@ compare the coded group with the reference group.</p>
            Bonferroni = p.adjust(p_value, method = &quot;bonferroni&quot;)) %&gt;%
     ungroup()
 }
-unadj_res = add_mult(rbind(demo_fits, health_fits))
-unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
+unadj_res = add_mult(unadj_fits)
+unadj_res %&gt;% arrange(Outcome, p_value) %&gt;% kable(digits = 4)</code></pre>
 <table>
 <colgroup>
-<col width="29%" />
+<col width="11%" />
+<col width="26%" />
+<col width="7%" />
+<col width="2%" />
 <col width="8%" />
-<col width="3%" />
+<col width="5%" />
+<col width="5%" />
+<col width="4%" />
+<col width="5%" />
 <col width="9%" />
-<col width="6%" />
-<col width="6%" />
-<col width="5%" />
-<col width="6%" />
-<col width="10%" />
-<col width="5%" />
-<col width="8%" />
+<col width="4%" />
+<col width="7%" />
 </colgroup>
 <thead>
 <tr class="header">
+<th align="left">Outcome</th>
 <th align="left">Var</th>
 <th align="left">Comparator</th>
 <th align="right">n</th>
@@ -530,6 +554,7 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 </thead>
 <tbody>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline activity</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -539,10 +564,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0445</td>
 <td align="right">0.0015</td>
 <td align="left">Health Status</td>
-<td align="right">0.0093</td>
-<td align="right">0.0235</td>
+<td align="right">0.0155</td>
+<td align="right">0.0471</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline self-efficacy</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -552,10 +578,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0433</td>
 <td align="right">0.0017</td>
 <td align="left">Health Status</td>
-<td align="right">0.0093</td>
-<td align="right">0.0268</td>
+<td align="right">0.0155</td>
+<td align="right">0.0535</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline self-efficacy</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -565,10 +592,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0449</td>
 <td align="right">0.0023</td>
 <td align="left">Health Status</td>
-<td align="right">0.0093</td>
-<td align="right">0.0372</td>
+<td align="right">0.0155</td>
+<td align="right">0.0744</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -578,10 +606,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0440</td>
 <td align="right">0.0029</td>
 <td align="left">Health Status</td>
-<td align="right">0.0093</td>
-<td align="right">0.0456</td>
+<td align="right">0.0155</td>
+<td align="right">0.0912</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline fear of movement</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -591,10 +620,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0448</td>
 <td align="right">0.0029</td>
 <td align="left">Health Status</td>
-<td align="right">0.0093</td>
-<td align="right">0.0464</td>
+<td align="right">0.0155</td>
+<td align="right">0.0928</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline fear of movement</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -604,10 +634,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0441</td>
 <td align="right">0.0089</td>
 <td align="left">Health Status</td>
-<td align="right">0.0239</td>
-<td align="right">0.1432</td>
+<td align="right">0.0358</td>
+<td align="right">0.2864</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -617,10 +648,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0433</td>
 <td align="right">0.0124</td>
 <td align="left">Health Status</td>
-<td align="right">0.0283</td>
-<td align="right">0.1979</td>
+<td align="right">0.0440</td>
+<td align="right">0.3958</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">BMI</td>
 <td align="left">None</td>
 <td align="right">407</td>
@@ -630,10 +662,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0430</td>
 <td align="right">0.0645</td>
 <td align="left">Health Status</td>
-<td align="right">0.1290</td>
+<td align="right">0.1588</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Age</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -643,10 +676,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0460</td>
 <td align="right">0.0665</td>
 <td align="left">Demographics</td>
-<td align="right">0.2923</td>
-<td align="right">0.5323</td>
+<td align="right">0.2119</td>
+<td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Age</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -656,10 +690,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0459</td>
 <td align="right">0.0731</td>
 <td align="left">Demographics</td>
-<td align="right">0.2923</td>
-<td align="right">0.5845</td>
+<td align="right">0.2119</td>
+<td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline activity</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -669,10 +704,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0479</td>
 <td align="right">0.0845</td>
 <td align="left">Health Status</td>
-<td align="right">0.1502</td>
+<td align="right">0.1931</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left"># comorbidities</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -682,10 +718,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0442</td>
 <td align="right">0.1504</td>
 <td align="left">Health Status</td>
-<td align="right">0.2242</td>
+<td align="right">0.2674</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left"># comorbidities</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -695,10 +732,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0451</td>
 <td align="right">0.1652</td>
 <td align="left">Health Status</td>
-<td align="right">0.2242</td>
+<td align="right">0.2690</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">BMI</td>
 <td align="left">Education</td>
 <td align="right">407</td>
@@ -708,10 +746,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0449</td>
 <td align="right">0.1681</td>
 <td align="left">Health Status</td>
-<td align="right">0.2242</td>
+<td align="right">0.2690</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Employed</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -721,10 +760,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0891</td>
 <td align="right">0.1987</td>
 <td align="left">Demographics</td>
-<td align="right">0.5300</td>
+<td align="right">0.4523</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Race/ethnicity other than White alone</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -734,10 +774,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.1238</td>
 <td align="right">0.3335</td>
 <td align="left">Demographics</td>
-<td align="right">0.6483</td>
+<td align="right">0.5929</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Race/ethnicity other than White alone</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -747,10 +788,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.1263</td>
 <td align="right">0.4770</td>
 <td align="left">Demographics</td>
-<td align="right">0.6483</td>
+<td align="right">0.7073</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Female</td>
 <td align="left">None</td>
 <td align="right">407</td>
@@ -760,10 +802,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0911</td>
 <td align="right">0.4862</td>
 <td align="left">Demographics</td>
-<td align="right">0.6483</td>
+<td align="right">0.7073</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Bilateral symptoms</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -773,10 +816,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0959</td>
 <td align="right">0.5872</td>
 <td align="left">Health Status</td>
-<td align="right">0.7228</td>
+<td align="right">0.7517</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Female</td>
 <td align="left">Education</td>
 <td align="right">407</td>
@@ -786,10 +830,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0923</td>
 <td align="right">0.6227</td>
 <td align="left">Demographics</td>
-<td align="right">0.7117</td>
+<td align="right">0.8161</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Symptom duration</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -799,10 +844,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0428</td>
 <td align="right">0.8887</td>
 <td align="left">Health Status</td>
-<td align="right">0.9295</td>
+<td align="right">0.9714</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Symptom duration</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -812,10 +858,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0476</td>
 <td align="right">0.9083</td>
 <td align="left">Health Status</td>
-<td align="right">0.9295</td>
+<td align="right">0.9714</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Bilateral symptoms</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -825,10 +872,11 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0941</td>
 <td align="right">0.9295</td>
 <td align="left">Health Status</td>
-<td align="right">0.9295</td>
+<td align="right">0.9714</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Employed</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -839,6 +887,342 @@ unadj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.9936</td>
 <td align="left">Demographics</td>
 <td align="right">0.9936</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Baseline Pain</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.5907</td>
+<td align="right">0.2075</td>
+<td align="right">0.9738</td>
+<td align="right">0.1949</td>
+<td align="right">0.0026</td>
+<td align="left">Health Status</td>
+<td align="right">0.0155</td>
+<td align="right">0.0831</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Symptom duration</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.5062</td>
+<td align="right">-0.8727</td>
+<td align="right">-0.1397</td>
+<td align="right">0.1864</td>
+<td align="right">0.0069</td>
+<td align="left">Health Status</td>
+<td align="right">0.0316</td>
+<td align="right">0.2209</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Age</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.4538</td>
+<td align="right">-0.8575</td>
+<td align="right">-0.0501</td>
+<td align="right">0.2054</td>
+<td align="right">0.0277</td>
+<td align="left">Demographics</td>
+<td align="right">0.2119</td>
+<td align="right">0.4429</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline Pain</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.4230</td>
+<td align="right">0.0348</td>
+<td align="right">0.8112</td>
+<td align="right">0.1975</td>
+<td align="right">0.0328</td>
+<td align="left">Health Status</td>
+<td align="right">0.0886</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.4189</td>
+<td align="right">0.0344</td>
+<td align="right">0.8033</td>
+<td align="right">0.1956</td>
+<td align="right">0.0328</td>
+<td align="left">Health Status</td>
+<td align="right">0.0886</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Symptom duration</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.4441</td>
+<td align="right">-0.8527</td>
+<td align="right">-0.0355</td>
+<td align="right">0.2078</td>
+<td align="right">0.0332</td>
+<td align="left">Health Status</td>
+<td align="right">0.0886</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Age</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.4309</td>
+<td align="right">-0.8340</td>
+<td align="right">-0.0279</td>
+<td align="right">0.2050</td>
+<td align="right">0.0362</td>
+<td align="left">Demographics</td>
+<td align="right">0.2119</td>
+<td align="right">0.5789</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Female</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">0.7155</td>
+<td align="right">-0.0770</td>
+<td align="right">1.5080</td>
+<td align="right">0.4031</td>
+<td align="right">0.0767</td>
+<td align="left">Demographics</td>
+<td align="right">0.2119</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Employed</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.7050</td>
+<td align="right">-0.0832</td>
+<td align="right">1.4932</td>
+<td align="right">0.4009</td>
+<td align="right">0.0795</td>
+<td align="left">Demographics</td>
+<td align="right">0.2119</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline activity</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.3371</td>
+<td align="right">-0.7286</td>
+<td align="right">0.0545</td>
+<td align="right">0.1992</td>
+<td align="right">0.0914</td>
+<td align="left">Health Status</td>
+<td align="right">0.1950</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.6386</td>
+<td align="right">-0.1938</td>
+<td align="right">1.4709</td>
+<td align="right">0.4234</td>
+<td align="right">0.1323</td>
+<td align="left">Health Status</td>
+<td align="right">0.2646</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.2886</td>
+<td align="right">-0.1001</td>
+<td align="right">0.6774</td>
+<td align="right">0.1978</td>
+<td align="right">0.1452</td>
+<td align="left">Health Status</td>
+<td align="right">0.2674</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Female</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">0.4955</td>
+<td align="right">-0.3081</td>
+<td align="right">1.2992</td>
+<td align="right">0.4088</td>
+<td align="right">0.2261</td>
+<td align="left">Demographics</td>
+<td align="right">0.4523</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">BMI</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">0.2051</td>
+<td align="right">-0.1739</td>
+<td align="right">0.5841</td>
+<td align="right">0.1928</td>
+<td align="right">0.2881</td>
+<td align="left">Health Status</td>
+<td align="right">0.4390</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.1891</td>
+<td align="right">-0.5668</td>
+<td align="right">0.1887</td>
+<td align="right">0.1921</td>
+<td align="right">0.3257</td>
+<td align="left">Health Status</td>
+<td align="right">0.4737</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline activity</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.1474</td>
+<td align="right">-0.2733</td>
+<td align="right">0.5681</td>
+<td align="right">0.2140</td>
+<td align="right">0.4914</td>
+<td align="left">Health Status</td>
+<td align="right">0.6837</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left"># comorbidities</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.1207</td>
+<td align="right">-0.5084</td>
+<td align="right">0.2669</td>
+<td align="right">0.1972</td>
+<td align="right">0.5407</td>
+<td align="left">Health Status</td>
+<td align="right">0.7209</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.0874</td>
+<td align="right">-0.4805</td>
+<td align="right">0.3058</td>
+<td align="right">0.2000</td>
+<td align="right">0.6624</td>
+<td align="left">Health Status</td>
+<td align="right">0.8152</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.2087</td>
+<td align="right">-0.8739</td>
+<td align="right">1.2914</td>
+<td align="right">0.5507</td>
+<td align="right">0.7049</td>
+<td align="left">Demographics</td>
+<td align="right">0.8161</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.1554</td>
+<td align="right">-0.6619</td>
+<td align="right">0.9727</td>
+<td align="right">0.4157</td>
+<td align="right">0.7088</td>
+<td align="left">Health Status</td>
+<td align="right">0.8401</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.2001</td>
+<td align="right">-1.3044</td>
+<td align="right">0.9043</td>
+<td align="right">0.5618</td>
+<td align="right">0.7219</td>
+<td align="left">Demographics</td>
+<td align="right">0.8161</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Employed</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.1181</td>
+<td align="right">-0.6587</td>
+<td align="right">0.8949</td>
+<td align="right">0.3951</td>
+<td align="right">0.7651</td>
+<td align="left">Demographics</td>
+<td align="right">0.8161</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left"># comorbidities</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.0149</td>
+<td align="right">-0.4117</td>
+<td align="right">0.3818</td>
+<td align="right">0.2018</td>
+<td align="right">0.9411</td>
+<td align="left">Health Status</td>
+<td align="right">0.9714</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">BMI</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">0.0027</td>
+<td align="right">-0.3911</td>
+<td align="right">0.3965</td>
+<td align="right">0.2003</td>
+<td align="right">0.9893</td>
+<td align="left">Health Status</td>
+<td align="right">0.9893</td>
 <td align="right">1.0000</td>
 </tr>
 </tbody>
@@ -853,22 +1237,23 @@ comorbidities per 1 point.</p>
          across(all_of(unname(bin_vars)), ~ factor(.x))) %&gt;%
   mutate(group = factor(group, levels = c(&quot;Mindset&quot;, &quot;Education&quot;, &quot;No-intervention&quot;)))
 
-unadj_raw = imap(c(demo_vars, health_status), ~ fit_mod(.x, .y, data = for_raw)) %&gt;%
-  list_rbind()
+unadj_raw = fit_screen(data = for_raw)
 unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <table>
 <colgroup>
-<col width="39%" />
-<col width="11%" />
-<col width="4%" />
-<col width="12%" />
-<col width="8%" />
-<col width="8%" />
+<col width="15%" />
+<col width="33%" />
+<col width="9%" />
+<col width="3%" />
+<col width="10%" />
 <col width="7%" />
-<col width="8%" />
+<col width="7%" />
+<col width="6%" />
+<col width="7%" />
 </colgroup>
 <thead>
 <tr class="header">
+<th align="left">Outcome</th>
 <th align="left">Var</th>
 <th align="left">Comparator</th>
 <th align="right">n</th>
@@ -881,6 +1266,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 </thead>
 <tbody>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Female</td>
 <td align="left">Education</td>
 <td align="right">407</td>
@@ -891,6 +1277,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.6227</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Female</td>
 <td align="left">None</td>
 <td align="right">407</td>
@@ -901,6 +1288,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.4862</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Race/ethnicity other than White alone</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -911,6 +1299,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.4770</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Race/ethnicity other than White alone</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -921,6 +1310,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.3335</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Employed</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -931,6 +1321,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.9936</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Employed</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -941,6 +1332,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.1987</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Age</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -951,6 +1343,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0665</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Age</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -961,6 +1354,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0731</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Bilateral symptoms</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -971,6 +1365,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.9295</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Bilateral symptoms</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -981,6 +1376,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.5872</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">BMI</td>
 <td align="left">Education</td>
 <td align="right">407</td>
@@ -991,6 +1387,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.1681</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">BMI</td>
 <td align="left">None</td>
 <td align="right">407</td>
@@ -1001,6 +1398,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0645</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left"># comorbidities</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1011,6 +1409,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.1652</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left"># comorbidities</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1021,6 +1420,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.1504</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1031,6 +1431,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0029</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1041,6 +1442,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0124</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Symptom duration</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1051,6 +1453,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.9083</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Symptom duration</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1061,6 +1464,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.8887</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline self-efficacy</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1071,6 +1475,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0023</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline self-efficacy</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1081,6 +1486,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0017</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline fear of movement</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1091,6 +1497,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0029</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline fear of movement</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1101,6 +1508,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0089</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline activity</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1111,6 +1519,7 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0845</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline activity</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1120,16 +1529,285 @@ unadj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0455</td>
 <td align="right">0.0015</td>
 </tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Female</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">0.4955</td>
+<td align="right">-0.3081</td>
+<td align="right">1.2992</td>
+<td align="right">0.4088</td>
+<td align="right">0.2261</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Female</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">0.7155</td>
+<td align="right">-0.0770</td>
+<td align="right">1.5080</td>
+<td align="right">0.4031</td>
+<td align="right">0.0767</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.2001</td>
+<td align="right">-1.3044</td>
+<td align="right">0.9043</td>
+<td align="right">0.5618</td>
+<td align="right">0.7219</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.2087</td>
+<td align="right">-0.8739</td>
+<td align="right">1.2914</td>
+<td align="right">0.5507</td>
+<td align="right">0.7049</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Employed</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.7050</td>
+<td align="right">-0.0832</td>
+<td align="right">1.4932</td>
+<td align="right">0.4009</td>
+<td align="right">0.0795</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Employed</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.1181</td>
+<td align="right">-0.6587</td>
+<td align="right">0.8949</td>
+<td align="right">0.3951</td>
+<td align="right">0.7651</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Age</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.5169</td>
+<td align="right">-0.9768</td>
+<td align="right">-0.0571</td>
+<td align="right">0.2339</td>
+<td align="right">0.0277</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Age</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.4909</td>
+<td align="right">-0.9499</td>
+<td align="right">-0.0318</td>
+<td align="right">0.2335</td>
+<td align="right">0.0362</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.1554</td>
+<td align="right">-0.6619</td>
+<td align="right">0.9727</td>
+<td align="right">0.4157</td>
+<td align="right">0.7088</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.6386</td>
+<td align="right">-0.1938</td>
+<td align="right">1.4709</td>
+<td align="right">0.4234</td>
+<td align="right">0.1323</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">BMI</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">0.0016</td>
+<td align="right">-0.2288</td>
+<td align="right">0.2319</td>
+<td align="right">0.1172</td>
+<td align="right">0.9893</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">BMI</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">0.1200</td>
+<td align="right">-0.1018</td>
+<td align="right">0.3417</td>
+<td align="right">0.1128</td>
+<td align="right">0.2881</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left"># comorbidities</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.0102</td>
+<td align="right">-0.2817</td>
+<td align="right">0.2613</td>
+<td align="right">0.1381</td>
+<td align="right">0.9411</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left"># comorbidities</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0826</td>
+<td align="right">-0.3479</td>
+<td align="right">0.1826</td>
+<td align="right">0.1349</td>
+<td align="right">0.5407</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Baseline Pain</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.2393</td>
+<td align="right">0.0197</td>
+<td align="right">0.4589</td>
+<td align="right">0.1117</td>
+<td align="right">0.0328</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline Pain</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.3342</td>
+<td align="right">0.1174</td>
+<td align="right">0.5509</td>
+<td align="right">0.1103</td>
+<td align="right">0.0026</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Symptom duration</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.3933</td>
+<td align="right">-0.7552</td>
+<td align="right">-0.0315</td>
+<td align="right">0.1841</td>
+<td align="right">0.0332</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Symptom duration</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.4483</td>
+<td align="right">-0.7728</td>
+<td align="right">-0.1238</td>
+<td align="right">0.1651</td>
+<td align="right">0.0069</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.0423</td>
+<td align="right">-0.2325</td>
+<td align="right">0.1480</td>
+<td align="right">0.0968</td>
+<td align="right">0.6624</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0915</td>
+<td align="right">-0.2743</td>
+<td align="right">0.0913</td>
+<td align="right">0.0930</td>
+<td align="right">0.3257</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.4347</td>
+<td align="right">-0.1508</td>
+<td align="right">1.0202</td>
+<td align="right">0.2978</td>
+<td align="right">0.1452</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.6308</td>
+<td align="right">0.0518</td>
+<td align="right">1.2098</td>
+<td align="right">0.2945</td>
+<td align="right">0.0328</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Baseline activity</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.1509</td>
+<td align="right">-0.2799</td>
+<td align="right">0.5817</td>
+<td align="right">0.2191</td>
+<td align="right">0.4914</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline activity</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.3452</td>
+<td align="right">-0.7462</td>
+<td align="right">0.0559</td>
+<td align="right">0.2040</td>
+<td align="right">0.0914</td>
+</tr>
 </tbody>
 </table>
-<p>Under Benjamini-Hochberg correction, baseline self-efficacy, fear of
-movement, and pain are statistically significant moderators of the
-treatment effect on exercise mindset regardless of reference group.
-Baseline activity additionally moderates the relationship, but only when
-the comparator is the no-intervention arm. Almost all of these
-interactions are still significant under the more conservative
-Bonferroni correction, with the exception of baseline fear of movement
-and pain relative to the no intervention comparison group.</p>
+<p><strong>Exercise mindset.</strong> Under Benjamini-Hochberg
+correction (pooled across both outcomes), baseline self-efficacy, fear
+of movement, and pain are statistically significant moderators of the
+treatment effect on exercise mindset regardless of reference group (BH p
+= 0.015 to 0.044). Baseline activity additionally moderates the effect,
+but only when the comparator is the no-intervention arm (BH p = 0.015).
+With the pooled Bonferroni correction, only baseline activity relative
+to no intervention remains significant (p = 0.047).</p>
+<p><strong>OA mindset.</strong> No moderator is significant for both
+comparators. Higher baseline pain (BH p = 0.015) and shorter symptom
+duration (BH p = 0.032) are associated with a larger advantage over no
+intervention, but not over education (BH p = 0.089 for both). No
+interaction survives Bonferroni correction.</p>
 </div>
 <div id="adjusted-moderation-analyses" class="section level2">
 <h2>Adjusted Moderation Analyses</h2>
@@ -1138,30 +1816,30 @@ analysis. Adding covariate main effects does not address confounding of
 the effect modification itself, so the manuscript calls these
 covariate-adjusted rather than confounder-adjusted models. We include
 depression status, baseline pain self efficacy, baseline other symptom
-self efficacy, and baseline OA mindset.</p>
+self efficacy, and baseline OA mindset, for both outcomes (for the OA
+mindset outcome, baseline OA mindset is already in the model).</p>
 <pre class="r"><code>adj = &quot; + depression + t1_ASE_function_avg + t1_ASE_pain_avg + t1_OAcomp&quot;
 
-# Map over demographic and health status variables and fit models
-adj_res = imap(c(demo_vars, health_status), ~ fit_mod(.x, .y, covars = adj)) %&gt;%
-  list_rbind() %&gt;%
-  add_mult()
-adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
+adj_res = fit_screen(covars = adj) %&gt;% add_mult()
+adj_res %&gt;% arrange(Outcome, p_value) %&gt;% kable(digits = 4)</code></pre>
 <table>
 <colgroup>
-<col width="29%" />
+<col width="11%" />
+<col width="26%" />
+<col width="7%" />
+<col width="2%" />
 <col width="8%" />
-<col width="3%" />
+<col width="5%" />
+<col width="5%" />
+<col width="4%" />
+<col width="5%" />
 <col width="9%" />
-<col width="6%" />
-<col width="6%" />
-<col width="5%" />
-<col width="6%" />
-<col width="10%" />
-<col width="5%" />
-<col width="8%" />
+<col width="4%" />
+<col width="7%" />
 </colgroup>
 <thead>
 <tr class="header">
+<th align="left">Outcome</th>
 <th align="left">Var</th>
 <th align="left">Comparator</th>
 <th align="right">n</th>
@@ -1177,6 +1855,7 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 </thead>
 <tbody>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline fear of movement</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1186,10 +1865,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0450</td>
 <td align="right">0.0004</td>
 <td align="left">Health Status</td>
-<td align="right">0.0052</td>
-<td align="right">0.0068</td>
+<td align="right">0.0093</td>
+<td align="right">0.0137</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1199,10 +1879,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0436</td>
 <td align="right">0.0007</td>
 <td align="left">Health Status</td>
-<td align="right">0.0052</td>
-<td align="right">0.0104</td>
+<td align="right">0.0093</td>
+<td align="right">0.0208</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline self-efficacy</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1212,10 +1893,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0448</td>
 <td align="right">0.0012</td>
 <td align="left">Health Status</td>
-<td align="right">0.0056</td>
-<td align="right">0.0186</td>
+<td align="right">0.0093</td>
+<td align="right">0.0372</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline fear of movement</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1225,10 +1907,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0441</td>
 <td align="right">0.0016</td>
 <td align="left">Health Status</td>
-<td align="right">0.0056</td>
-<td align="right">0.0251</td>
+<td align="right">0.0093</td>
+<td align="right">0.0502</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline self-efficacy</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1238,10 +1921,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0429</td>
 <td align="right">0.0017</td>
 <td align="left">Health Status</td>
-<td align="right">0.0056</td>
-<td align="right">0.0280</td>
+<td align="right">0.0093</td>
+<td align="right">0.0559</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline activity</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1251,10 +1935,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0443</td>
 <td align="right">0.0022</td>
 <td align="left">Health Status</td>
-<td align="right">0.0058</td>
-<td align="right">0.0348</td>
+<td align="right">0.0099</td>
+<td align="right">0.0695</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1264,10 +1949,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0427</td>
 <td align="right">0.0068</td>
 <td align="left">Health Status</td>
-<td align="right">0.0157</td>
-<td align="right">0.1096</td>
+<td align="right">0.0243</td>
+<td align="right">0.2191</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">BMI</td>
 <td align="left">None</td>
 <td align="right">407</td>
@@ -1277,10 +1963,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0429</td>
 <td align="right">0.0731</td>
 <td align="left">Health Status</td>
-<td align="right">0.1462</td>
+<td align="right">0.1670</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Age</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1290,10 +1977,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0458</td>
 <td align="right">0.0765</td>
 <td align="left">Demographics</td>
-<td align="right">0.3217</td>
-<td align="right">0.6120</td>
+<td align="right">0.2371</td>
+<td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Age</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1303,10 +1991,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0458</td>
 <td align="right">0.0889</td>
 <td align="left">Demographics</td>
-<td align="right">0.3217</td>
-<td align="right">0.7112</td>
+<td align="right">0.2371</td>
+<td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline activity</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1316,10 +2005,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0477</td>
 <td align="right">0.1020</td>
 <td align="left">Health Status</td>
-<td align="right">0.1814</td>
+<td align="right">0.2177</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Employed</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1329,10 +2019,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0885</td>
 <td align="right">0.1206</td>
 <td align="left">Demographics</td>
-<td align="right">0.3217</td>
-<td align="right">0.9651</td>
+<td align="right">0.2757</td>
+<td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left"># comorbidities</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1342,10 +2033,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0449</td>
 <td align="right">0.1302</td>
 <td align="left">Health Status</td>
-<td align="right">0.2059</td>
+<td align="right">0.2516</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left"># comorbidities</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1355,10 +2047,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0440</td>
 <td align="right">0.1415</td>
 <td align="left">Health Status</td>
-<td align="right">0.2059</td>
+<td align="right">0.2516</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">BMI</td>
 <td align="left">Education</td>
 <td align="right">407</td>
@@ -1368,10 +2061,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0447</td>
 <td align="right">0.2084</td>
 <td align="left">Health Status</td>
-<td align="right">0.2779</td>
+<td align="right">0.3334</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Race/ethnicity other than White alone</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1381,10 +2075,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.1233</td>
 <td align="right">0.4663</td>
 <td align="left">Demographics</td>
-<td align="right">0.6724</td>
+<td align="right">0.7436</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Female</td>
 <td align="left">None</td>
 <td align="right">407</td>
@@ -1394,10 +2089,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0906</td>
 <td align="right">0.5034</td>
 <td align="left">Demographics</td>
-<td align="right">0.6724</td>
+<td align="right">0.7436</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Race/ethnicity other than White alone</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1407,10 +2103,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.1254</td>
 <td align="right">0.5112</td>
 <td align="left">Demographics</td>
-<td align="right">0.6724</td>
+<td align="right">0.7436</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Female</td>
 <td align="left">Education</td>
 <td align="right">407</td>
@@ -1420,10 +2117,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0916</td>
 <td align="right">0.5883</td>
 <td align="left">Demographics</td>
-<td align="right">0.6724</td>
+<td align="right">0.7844</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Symptom duration</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1433,10 +2131,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0428</td>
 <td align="right">0.5946</td>
 <td align="left">Health Status</td>
-<td align="right">0.7318</td>
+<td align="right">0.7408</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Bilateral symptoms</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1446,10 +2145,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0955</td>
 <td align="right">0.7925</td>
 <td align="left">Health Status</td>
-<td align="right">0.8718</td>
+<td align="right">0.9019</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Bilateral symptoms</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1459,10 +2159,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0934</td>
 <td align="right">0.8174</td>
 <td align="left">Health Status</td>
-<td align="right">0.8718</td>
+<td align="right">0.9019</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Symptom duration</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1472,10 +2173,11 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0474</td>
 <td align="right">0.9182</td>
 <td align="left">Health Status</td>
-<td align="right">0.9182</td>
+<td align="right">0.9626</td>
 <td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Employed</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1488,26 +2190,362 @@ adj_res %&gt;% arrange(p_value) %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.9338</td>
 <td align="right">1.0000</td>
 </tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Baseline Pain</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.6159</td>
+<td align="right">0.2399</td>
+<td align="right">0.9919</td>
+<td align="right">0.1913</td>
+<td align="right">0.0014</td>
+<td align="left">Health Status</td>
+<td align="right">0.0093</td>
+<td align="right">0.0444</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Symptom duration</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.5187</td>
+<td align="right">-0.8819</td>
+<td align="right">-0.1555</td>
+<td align="right">0.1847</td>
+<td align="right">0.0052</td>
+<td align="left">Health Status</td>
+<td align="right">0.0210</td>
+<td align="right">0.1676</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.4896</td>
+<td align="right">0.1069</td>
+<td align="right">0.8722</td>
+<td align="right">0.1946</td>
+<td align="right">0.0123</td>
+<td align="left">Health Status</td>
+<td align="right">0.0393</td>
+<td align="right">0.3931</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline Pain</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.4803</td>
+<td align="right">0.0986</td>
+<td align="right">0.8621</td>
+<td align="right">0.1942</td>
+<td align="right">0.0138</td>
+<td align="left">Health Status</td>
+<td align="right">0.0401</td>
+<td align="right">0.4411</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Age</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.4847</td>
+<td align="right">-0.8829</td>
+<td align="right">-0.0864</td>
+<td align="right">0.2026</td>
+<td align="right">0.0172</td>
+<td align="left">Demographics</td>
+<td align="right">0.2371</td>
+<td align="right">0.2751</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Symptom duration</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.4504</td>
+<td align="right">-0.8539</td>
+<td align="right">-0.0468</td>
+<td align="right">0.2053</td>
+<td align="right">0.0288</td>
+<td align="left">Health Status</td>
+<td align="right">0.0768</td>
+<td align="right">0.9220</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.4031</td>
+<td align="right">0.0141</td>
+<td align="right">0.7922</td>
+<td align="right">0.1979</td>
+<td align="right">0.0423</td>
+<td align="left">Health Status</td>
+<td align="right">0.1041</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Age</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.3938</td>
+<td align="right">-0.7918</td>
+<td align="right">0.0041</td>
+<td align="right">0.2024</td>
+<td align="right">0.0524</td>
+<td align="left">Demographics</td>
+<td align="right">0.2371</td>
+<td align="right">0.8381</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Employed</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.7074</td>
+<td align="right">-0.0704</td>
+<td align="right">1.4851</td>
+<td align="right">0.3956</td>
+<td align="right">0.0745</td>
+<td align="left">Demographics</td>
+<td align="right">0.2371</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Female</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">0.6817</td>
+<td align="right">-0.0972</td>
+<td align="right">1.4606</td>
+<td align="right">0.3962</td>
+<td align="right">0.0861</td>
+<td align="left">Demographics</td>
+<td align="right">0.2371</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Baseline activity</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.2950</td>
+<td align="right">-0.6810</td>
+<td align="right">0.0910</td>
+<td align="right">0.1963</td>
+<td align="right">0.1338</td>
+<td align="left">Health Status</td>
+<td align="right">0.2516</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.5869</td>
+<td align="right">-0.2347</td>
+<td align="right">1.4085</td>
+<td align="right">0.4179</td>
+<td align="right">0.1610</td>
+<td align="left">Health Status</td>
+<td align="right">0.2712</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Female</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">0.4570</td>
+<td align="right">-0.3318</td>
+<td align="right">1.2459</td>
+<td align="right">0.4012</td>
+<td align="right">0.2553</td>
+<td align="left">Demographics</td>
+<td align="right">0.5107</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.1803</td>
+<td align="right">-0.5577</td>
+<td align="right">0.1971</td>
+<td align="right">0.1920</td>
+<td align="right">0.3482</td>
+<td align="left">Health Status</td>
+<td align="right">0.5306</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">BMI</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">0.1682</td>
+<td align="right">-0.2061</td>
+<td align="right">0.5424</td>
+<td align="right">0.1903</td>
+<td align="right">0.3776</td>
+<td align="left">Health Status</td>
+<td align="right">0.5492</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline activity</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.1624</td>
+<td align="right">-0.2517</td>
+<td align="right">0.5764</td>
+<td align="right">0.2106</td>
+<td align="right">0.4413</td>
+<td align="left">Health Status</td>
+<td align="right">0.6140</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left"># comorbidities</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.1203</td>
+<td align="right">-0.5015</td>
+<td align="right">0.2609</td>
+<td align="right">0.1939</td>
+<td align="right">0.5353</td>
+<td align="left">Health Status</td>
+<td align="right">0.7138</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.1044</td>
+<td align="right">-0.4976</td>
+<td align="right">0.2887</td>
+<td align="right">0.2000</td>
+<td align="right">0.6019</td>
+<td align="left">Health Status</td>
+<td align="right">0.7408</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.2171</td>
+<td align="right">-1.3031</td>
+<td align="right">0.8689</td>
+<td align="right">0.5524</td>
+<td align="right">0.6945</td>
+<td align="left">Demographics</td>
+<td align="right">0.8548</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.1378</td>
+<td align="right">-0.6671</td>
+<td align="right">0.9427</td>
+<td align="right">0.4094</td>
+<td align="right">0.7367</td>
+<td align="left">Health Status</td>
+<td align="right">0.8731</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Employed</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.1159</td>
+<td align="right">-0.6494</td>
+<td align="right">0.8811</td>
+<td align="right">0.3892</td>
+<td align="right">0.7661</td>
+<td align="left">Demographics</td>
+<td align="right">0.8756</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.1105</td>
+<td align="right">-0.9578</td>
+<td align="right">1.1788</td>
+<td align="right">0.5434</td>
+<td align="right">0.8390</td>
+<td align="left">Demographics</td>
+<td align="right">0.8949</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left"># comorbidities</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.0124</td>
+<td align="right">-0.4024</td>
+<td align="right">0.3775</td>
+<td align="right">0.1984</td>
+<td align="right">0.9500</td>
+<td align="left">Health Status</td>
+<td align="right">0.9626</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">BMI</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">-0.0093</td>
+<td align="right">-0.3971</td>
+<td align="right">0.3786</td>
+<td align="right">0.1973</td>
+<td align="right">0.9626</td>
+<td align="left">Health Status</td>
+<td align="right">0.9626</td>
+<td align="right">1.0000</td>
+</tr>
 </tbody>
 </table>
 <pre class="r"><code># Original units, for the supplement
-adj_raw = imap(c(demo_vars, health_status),
-               ~ fit_mod(.x, .y, data = for_raw, covars = adj)) %&gt;%
-  list_rbind()
+adj_raw = fit_screen(data = for_raw, covars = adj)
 adj_raw %&gt;% kable(digits = 4)</code></pre>
 <table>
 <colgroup>
-<col width="39%" />
-<col width="11%" />
-<col width="4%" />
-<col width="12%" />
-<col width="8%" />
-<col width="8%" />
+<col width="15%" />
+<col width="33%" />
+<col width="9%" />
+<col width="3%" />
+<col width="10%" />
 <col width="7%" />
-<col width="8%" />
+<col width="7%" />
+<col width="6%" />
+<col width="7%" />
 </colgroup>
 <thead>
 <tr class="header">
+<th align="left">Outcome</th>
 <th align="left">Var</th>
 <th align="left">Comparator</th>
 <th align="right">n</th>
@@ -1520,6 +2558,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 </thead>
 <tbody>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Female</td>
 <td align="left">Education</td>
 <td align="right">407</td>
@@ -1530,6 +2569,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.5883</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Female</td>
 <td align="left">None</td>
 <td align="right">407</td>
@@ -1540,6 +2580,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.5034</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Race/ethnicity other than White alone</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1550,6 +2591,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.5112</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Race/ethnicity other than White alone</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1560,6 +2602,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.4663</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Employed</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1570,6 +2613,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.9338</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Employed</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1580,6 +2624,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.1206</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Age</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1590,6 +2635,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0889</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Age</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1600,6 +2646,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0765</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Bilateral symptoms</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1610,6 +2657,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.8174</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Bilateral symptoms</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1620,6 +2668,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.7925</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">BMI</td>
 <td align="left">Education</td>
 <td align="right">407</td>
@@ -1630,6 +2679,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.2084</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">BMI</td>
 <td align="left">None</td>
 <td align="right">407</td>
@@ -1640,6 +2690,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0731</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left"># comorbidities</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1650,6 +2701,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.1302</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left"># comorbidities</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1660,6 +2712,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.1415</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1670,6 +2723,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0007</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1680,6 +2734,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0068</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Symptom duration</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1690,6 +2745,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.9182</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Symptom duration</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1700,6 +2756,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.5946</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline self-efficacy</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1710,6 +2767,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0012</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline self-efficacy</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1720,6 +2778,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0017</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline fear of movement</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1730,6 +2789,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0004</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline fear of movement</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1740,6 +2800,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0016</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline activity</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -1750,6 +2811,7 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.1020</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline activity</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -1759,24 +2821,352 @@ adj_raw %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0453</td>
 <td align="right">0.0022</td>
 </tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Female</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">0.4570</td>
+<td align="right">-0.3318</td>
+<td align="right">1.2459</td>
+<td align="right">0.4012</td>
+<td align="right">0.2553</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Female</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">0.6817</td>
+<td align="right">-0.0972</td>
+<td align="right">1.4606</td>
+<td align="right">0.3962</td>
+<td align="right">0.0861</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.2171</td>
+<td align="right">-1.3031</td>
+<td align="right">0.8689</td>
+<td align="right">0.5524</td>
+<td align="right">0.6945</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.1105</td>
+<td align="right">-0.9578</td>
+<td align="right">1.1788</td>
+<td align="right">0.5434</td>
+<td align="right">0.8390</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Employed</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.7074</td>
+<td align="right">-0.0704</td>
+<td align="right">1.4851</td>
+<td align="right">0.3956</td>
+<td align="right">0.0745</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Employed</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.1159</td>
+<td align="right">-0.6494</td>
+<td align="right">0.8811</td>
+<td align="right">0.3892</td>
+<td align="right">0.7661</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Age</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.5521</td>
+<td align="right">-1.0057</td>
+<td align="right">-0.0984</td>
+<td align="right">0.2307</td>
+<td align="right">0.0172</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Age</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.4486</td>
+<td align="right">-0.9019</td>
+<td align="right">0.0046</td>
+<td align="right">0.2306</td>
+<td align="right">0.0524</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.1378</td>
+<td align="right">-0.6671</td>
+<td align="right">0.9427</td>
+<td align="right">0.4094</td>
+<td align="right">0.7367</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.5869</td>
+<td align="right">-0.2347</td>
+<td align="right">1.4085</td>
+<td align="right">0.4179</td>
+<td align="right">0.1610</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">BMI</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">-0.0054</td>
+<td align="right">-0.2323</td>
+<td align="right">0.2215</td>
+<td align="right">0.1154</td>
+<td align="right">0.9626</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">BMI</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">0.0984</td>
+<td align="right">-0.1205</td>
+<td align="right">0.3173</td>
+<td align="right">0.1114</td>
+<td align="right">0.3776</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left"># comorbidities</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.0085</td>
+<td align="right">-0.2754</td>
+<td align="right">0.2583</td>
+<td align="right">0.1357</td>
+<td align="right">0.9500</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left"># comorbidities</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0823</td>
+<td align="right">-0.3432</td>
+<td align="right">0.1785</td>
+<td align="right">0.1327</td>
+<td align="right">0.5353</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Baseline Pain</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.2717</td>
+<td align="right">0.0558</td>
+<td align="right">0.4877</td>
+<td align="right">0.1098</td>
+<td align="right">0.0138</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline Pain</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.3484</td>
+<td align="right">0.1357</td>
+<td align="right">0.5611</td>
+<td align="right">0.1082</td>
+<td align="right">0.0014</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Symptom duration</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.3988</td>
+<td align="right">-0.7562</td>
+<td align="right">-0.0415</td>
+<td align="right">0.1818</td>
+<td align="right">0.0288</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Symptom duration</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.4593</td>
+<td align="right">-0.7810</td>
+<td align="right">-0.1377</td>
+<td align="right">0.1636</td>
+<td align="right">0.0052</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.0505</td>
+<td align="right">-0.2408</td>
+<td align="right">0.1397</td>
+<td align="right">0.0968</td>
+<td align="right">0.6019</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0873</td>
+<td align="right">-0.2699</td>
+<td align="right">0.0954</td>
+<td align="right">0.0929</td>
+<td align="right">0.3482</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.6072</td>
+<td align="right">0.0212</td>
+<td align="right">1.1931</td>
+<td align="right">0.2981</td>
+<td align="right">0.0423</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.7373</td>
+<td align="right">0.1610</td>
+<td align="right">1.3136</td>
+<td align="right">0.2931</td>
+<td align="right">0.0123</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">Baseline activity</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.1663</td>
+<td align="right">-0.2578</td>
+<td align="right">0.5903</td>
+<td align="right">0.2157</td>
+<td align="right">0.4413</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">Baseline activity</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.3021</td>
+<td align="right">-0.6973</td>
+<td align="right">0.0932</td>
+<td align="right">0.2011</td>
+<td align="right">0.1338</td>
+</tr>
 </tbody>
 </table>
-<p>After covariate adjustment, results remain qualitatively similar.
-Baseline self-efficacy, fear of movement, and pain are statistically
-significant moderators of the treatment effect on exercise mindset
-regardless of reference group under Benjamini-Hochberg adjustment. Only
-baseline pain compared to the no intervention group is not still
-significant after the more conservative Bonferroni adjustment
-(Bonferroni p = 0.11). Baseline activity also remains a significant
-moderator relative to the no intervention arm (BH p = 0.006, Bonferroni
-p = 0.035), but not relative to education (BH p = 0.18).</p>
+<p><strong>Exercise mindset.</strong> After covariate adjustment,
+baseline self-efficacy, fear of movement, and pain remain significant
+moderators for both comparators under BH correction (BH p = 0.009 to
+0.024), and baseline activity remains significant relative to no
+intervention only (BH p = 0.010). Under Bonferroni correction, all three
+remain significant relative to education (p = 0.014 to 0.037) but not
+relative to no intervention (p = 0.050 to 0.22).</p>
+<p><strong>OA mindset.</strong> Higher baseline pain is associated with
+a larger advantage over both comparators (BH p = 0.040 vs education and
+0.009 vs no intervention). Greater fear of movement (BH p = 0.039) and
+shorter symptom duration (BH p = 0.021) are associated with a larger
+advantage over no intervention only. Only pain relative to no
+intervention survives Bonferroni correction (p = 0.044). Because pain
+was not significant relative to education in the unadjusted model (BH p
+= 0.089), no moderator meets the consistency rule for OA mindset.</p>
+</div>
+<div id="consistent-moderators" class="section level2">
+<h2>Consistent Moderators</h2>
+<p>A moderator is called consistent for an outcome if its interaction
+has BH-adjusted p &lt; 0.05 for both comparators in both the unadjusted
+and covariate-adjusted models. This rule was fixed before the OA mindset
+results were examined. The additional analyses below are run for each
+outcome’s consistent moderators.</p>
+<pre class="r"><code>consistent = unadj_res %&gt;%
+  select(Outcome, Var, Comparator, BH_unadj = BH) %&gt;%
+  inner_join(select(adj_res, Outcome, Var, Comparator, BH_adj = BH),
+             by = c(&quot;Outcome&quot;, &quot;Var&quot;, &quot;Comparator&quot;)) %&gt;%
+  group_by(Outcome, Var) %&gt;%
+  summarise(consistent = all(BH_unadj &lt; 0.05 &amp; BH_adj &lt; 0.05), .groups = &quot;drop&quot;) %&gt;%
+  filter(consistent) %&gt;%
+  mutate(x = unname(all_mods[Var])) %&gt;%
+  left_join(primary, by = &quot;Outcome&quot;) %&gt;%
+  select(Outcome, outcome, baseline, Var, x)
+consistent %&gt;% kable()</code></pre>
+<table>
+<colgroup>
+<col width="20%" />
+<col width="13%" />
+<col width="13%" />
+<col width="32%" />
+<col width="19%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th align="left">Outcome</th>
+<th align="left">outcome</th>
+<th align="left">baseline</th>
+<th align="left">Var</th>
+<th align="left">x</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">t2_PEM_avg</td>
+<td align="left">t1_PEM_avg</td>
+<td align="left">Baseline Pain</td>
+<td align="left">t1_pain</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">t2_PEM_avg</td>
+<td align="left">t1_PEM_avg</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">t1_TSK_avg</td>
+</tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">t2_PEM_avg</td>
+<td align="left">t1_PEM_avg</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">t1_ASE_pain_avg</td>
+</tr>
+</tbody>
+</table>
 </div>
 <div id="additional-analyses-for-the-manuscript" class="section level2">
 <h2>Additional Analyses for the Manuscript</h2>
 <p>The chunks below produce the remaining numbers reported in the
-manuscript and supplement. Unless stated otherwise, they focus on the
-three consistent moderators: baseline pain self-efficacy, fear of
-movement, and pain.</p>
+manuscript and supplement.</p>
 <div id="baseline-characteristics-table-1" class="section level3">
 <h3>Baseline characteristics (Table 1)</h3>
 <pre class="r"><code>msd = function(v) sprintf(&quot;%.1f (%.1f)&quot;, mean(v, na.rm = TRUE), sd(v, na.rm = TRUE))
@@ -1805,7 +3195,8 @@ table1_col = function(d) {
     &quot;Physical activity (PASE), mean (SD)&quot; = msd(d$t1_PASE_total),
     &quot;Exercise mindset (1-4), mean (SD)&quot; = msd(d$t1_PEM_avg),
     &quot;Exercise mindset postintervention (1-4), mean (SD)&quot; = msd(d$t2_PEM_avg),
-    &quot;OA mindset composite, mean (SD)&quot; = msd(d$t1_OAcomp))
+    &quot;OA mindset composite, mean (SD)&quot; = msd(d$t1_OAcomp),
+    &quot;OA mindset composite postintervention, mean (SD)&quot; = msd(d$t2_OAcomp))
 }
 t1_groups = c(GLAB, &quot;Overall&quot;)
 table1 = sapply(t1_groups, function(g) {
@@ -1995,11 +3386,20 @@ kable(table1)</code></pre>
 <td align="left">2.7 (2.2)</td>
 <td align="left">2.8 (2.3)</td>
 </tr>
+<tr class="even">
+<td align="left">OA mindset composite postintervention, mean (SD)</td>
+<td align="left">6.3 (2.4)</td>
+<td align="left">4.7 (2.3)</td>
+<td align="left">3.3 (2.3)</td>
+<td align="left">4.7 (2.6)</td>
+</tr>
 </tbody>
 </table>
 </div>
 <div id="overall-treatment-effects" class="section level3">
 <h3>Overall treatment effects</h3>
+<p>Effects on each registered primary outcome and on the 1-month
+mindsets, adjusted for baseline.</p>
 <pre class="r"><code>main_eff = function(outcome, baseline) {
   mod = lm(as.formula(paste0(outcome, &quot; ~ &quot;, baseline, &quot; + group&quot;)), data = for_mod)
   ci = confint(mod)
@@ -2008,7 +3408,9 @@ kable(table1)</code></pre>
              difference = -coef(mod)[idx], lower = -ci[idx, 2], upper = -ci[idx, 1],
              p_value = summary(mod)$coefficients[idx, 4], row.names = NULL)
 }
-main_res = rbind(main_eff(&quot;t2_PEM_avg&quot;, &quot;t1_PEM_avg&quot;), main_eff(&quot;t3_PEM_avg&quot;, &quot;t1_PEM_avg&quot;))
+main_res = map2(c(&quot;t2_PEM_avg&quot;, &quot;t2_OAcomp&quot;, &quot;t3_PEM_avg&quot;, &quot;t3_OAcomp&quot;, &quot;t3_pain&quot;, &quot;t3_PASE_total&quot;),
+                c(&quot;t1_PEM_avg&quot;, &quot;t1_OAcomp&quot;, &quot;t1_PEM_avg&quot;, &quot;t1_OAcomp&quot;, &quot;t1_pain&quot;, &quot;t1_PASE_total&quot;),
+                main_eff) %&gt;% list_rbind()
 main_res %&gt;% kable(digits = 4)</code></pre>
 <table>
 <thead>
@@ -2028,7 +3430,7 @@ main_res %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.2368</td>
 <td align="right">0.1482</td>
 <td align="right">0.3254</td>
-<td align="right">0e+00</td>
+<td align="right">0.0000</td>
 </tr>
 <tr class="even">
 <td align="left">t2_PEM_avg</td>
@@ -2036,7 +3438,23 @@ main_res %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.4146</td>
 <td align="right">0.3272</td>
 <td align="right">0.5020</td>
-<td align="right">0e+00</td>
+<td align="right">0.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">t2_OAcomp</td>
+<td align="left">Education</td>
+<td align="right">1.5724</td>
+<td align="right">1.1785</td>
+<td align="right">1.9663</td>
+<td align="right">0.0000</td>
+</tr>
+<tr class="even">
+<td align="left">t2_OAcomp</td>
+<td align="left">None</td>
+<td align="right">2.8275</td>
+<td align="right">2.4388</td>
+<td align="right">3.2162</td>
+<td align="right">0.0000</td>
 </tr>
 <tr class="odd">
 <td align="left">t3_PEM_avg</td>
@@ -2044,7 +3462,7 @@ main_res %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.1595</td>
 <td align="right">0.0767</td>
 <td align="right">0.2423</td>
-<td align="right">2e-04</td>
+<td align="right">0.0002</td>
 </tr>
 <tr class="even">
 <td align="left">t3_PEM_avg</td>
@@ -2052,7 +3470,55 @@ main_res %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.1959</td>
 <td align="right">0.1142</td>
 <td align="right">0.2776</td>
-<td align="right">0e+00</td>
+<td align="right">0.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">t3_OAcomp</td>
+<td align="left">Education</td>
+<td align="right">1.2175</td>
+<td align="right">0.8065</td>
+<td align="right">1.6285</td>
+<td align="right">0.0000</td>
+</tr>
+<tr class="even">
+<td align="left">t3_OAcomp</td>
+<td align="left">None</td>
+<td align="right">1.8090</td>
+<td align="right">1.4034</td>
+<td align="right">2.2147</td>
+<td align="right">0.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">t3_pain</td>
+<td align="left">Education</td>
+<td align="right">-0.4022</td>
+<td align="right">-0.7772</td>
+<td align="right">-0.0273</td>
+<td align="right">0.0356</td>
+</tr>
+<tr class="even">
+<td align="left">t3_pain</td>
+<td align="left">None</td>
+<td align="right">-0.5125</td>
+<td align="right">-0.8820</td>
+<td align="right">-0.1429</td>
+<td align="right">0.0067</td>
+</tr>
+<tr class="odd">
+<td align="left">t3_PASE_total</td>
+<td align="left">Education</td>
+<td align="right">4.9511</td>
+<td align="right">-13.7096</td>
+<td align="right">23.6118</td>
+<td align="right">0.6022</td>
+</tr>
+<tr class="even">
+<td align="left">t3_PASE_total</td>
+<td align="left">None</td>
+<td align="right">27.8384</td>
+<td align="right">9.4399</td>
+<td align="right">46.2370</td>
+<td align="right">0.0031</td>
 </tr>
 </tbody>
 </table>
@@ -2061,49 +3527,53 @@ main_res %&gt;% kable(digits = 4)</code></pre>
 <h3>Conditional treatment effects</h3>
 <p>Estimated difference between the mindset intervention and each
 comparator at 1 SD below the mean, the mean, and 1 SD above the mean of
-each consistent moderator, from the primary and covariate-adjusted
-models.</p>
-<pre class="r"><code>key3 = c(&quot;Baseline self-efficacy&quot; = &quot;t1_ASE_pain_avg&quot;,
-         &quot;Baseline fear of movement&quot; = &quot;t1_TSK_avg&quot;,
-         &quot;Baseline Pain&quot; = &quot;t1_pain&quot;)
-
-cond_eff = function(x, y, covars = &quot;&quot;) {
-  mod = lm(as.formula(paste0(&quot;t2_PEM_avg ~ t1_PEM_avg&quot;, covars, &quot; + group*&quot;, x)),
+each consistent continuous moderator (or at each level of a consistent
+binary moderator), from the primary and covariate-adjusted models.</p>
+<pre class="r"><code>cond_eff = function(Outcome, outcome, baseline, Var, x, covars = &quot;&quot;) {
+  mod = lm(as.formula(paste0(outcome, &quot; ~ &quot;, baseline, covars, &quot; + group*&quot;, x)),
            data = for_mod)
   b = coef(mod); V = vcov(mod); q = qt(0.975, mod$df.residual)
-  expand_grid(Comparator = c(&quot;Education&quot;, &quot;No-intervention&quot;), z = c(-1, 0, 1)) %&gt;%
+  binary = x %in% bin_vars
+  expand_grid(Comparator = c(&quot;Education&quot;, &quot;No-intervention&quot;),
+              z = if (binary) c(0, 1) else c(-1, 0, 1)) %&gt;%
     pmap(function(Comparator, z) {
-      # Mindset - comparator at moderator = z SD: -(b_group + z * b_group:x)
+      # Mindset - comparator at moderator = z: -(b_group + z * b_group:x)
+      g = paste0(&quot;group&quot;, Comparator)
+      gx = names(b)[map_lgl(strsplit(names(b), &quot;:&quot;, fixed = TRUE),
+                            ~ length(.x) == 2 &amp;&amp; g %in% .x)]
       L = setNames(rep(0, length(b)), names(b))
-      L[paste0(&quot;group&quot;, Comparator)] = -1
-      L[intersect(names(b), c(paste0(&quot;group&quot;, Comparator, &quot;:&quot;, x),
-                              paste0(x, &quot;:group&quot;, Comparator)))] = -z
+      L[g] = -1
+      L[gx] = -z
       est = sum(L * b); se = sqrt(drop(t(L) %*% V %*% L))
-      data.frame(Var = y, Comparator = Comparator, level_SD = z,
-                 moderator_value = mean(df[[x]]) + z * sd(df[[x]]),
+      data.frame(Outcome = Outcome, Var = Var,
+                 Comparator = if_else(Comparator == &quot;Education&quot;, &quot;Education&quot;, &quot;None&quot;),
+                 level = z,
+                 moderator_value = if (binary) z else mean(df[[x]], na.rm = TRUE) + z * sd(df[[x]], na.rm = TRUE),
                  difference = est, lower = est - q * se, upper = est + q * se,
                  p_value = 2 * pt(-abs(est / se), mod$df.residual))
     }) %&gt;% list_rbind()
 }
-cond_unadj = imap(key3, cond_eff) %&gt;% list_rbind()
-cond_adj = imap(key3, ~ cond_eff(.x, .y, covars = adj)) %&gt;% list_rbind()
+cond_unadj = pmap(consistent, cond_eff) %&gt;% list_rbind()
+cond_adj = pmap(consistent, cond_eff, covars = adj) %&gt;% list_rbind()
 cond_unadj %&gt;% kable(digits = 3)</code></pre>
-<table style="width:99%;">
+<table>
 <colgroup>
-<col width="26%" />
-<col width="16%" />
-<col width="9%" />
-<col width="16%" />
-<col width="11%" />
-<col width="7%" />
+<col width="15%" />
+<col width="24%" />
+<col width="10%" />
+<col width="5%" />
+<col width="14%" />
+<col width="10%" />
 <col width="6%" />
-<col width="8%" />
+<col width="5%" />
+<col width="7%" />
 </colgroup>
 <thead>
 <tr class="header">
+<th align="left">Outcome</th>
 <th align="left">Var</th>
 <th align="left">Comparator</th>
-<th align="right">level_SD</th>
+<th align="right">level</th>
 <th align="right">moderator_value</th>
 <th align="right">difference</th>
 <th align="right">lower</th>
@@ -2113,126 +3583,7 @@ cond_unadj %&gt;% kable(digits = 3)</code></pre>
 </thead>
 <tbody>
 <tr class="odd">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">Education</td>
-<td align="right">-1</td>
-<td align="right">3.729</td>
-<td align="right">0.385</td>
-<td align="right">0.256</td>
-<td align="right">0.513</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">Education</td>
-<td align="right">0</td>
-<td align="right">5.795</td>
-<td align="right">0.247</td>
-<td align="right">0.159</td>
-<td align="right">0.335</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="odd">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">Education</td>
-<td align="right">1</td>
-<td align="right">7.862</td>
-<td align="right">0.109</td>
-<td align="right">-0.011</td>
-<td align="right">0.229</td>
-<td align="right">0.075</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">No-intervention</td>
-<td align="right">-1</td>
-<td align="right">3.729</td>
-<td align="right">0.543</td>
-<td align="right">0.426</td>
-<td align="right">0.661</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="odd">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">No-intervention</td>
-<td align="right">0</td>
-<td align="right">5.795</td>
-<td align="right">0.406</td>
-<td align="right">0.320</td>
-<td align="right">0.493</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">No-intervention</td>
-<td align="right">1</td>
-<td align="right">7.862</td>
-<td align="right">0.270</td>
-<td align="right">0.145</td>
-<td align="right">0.395</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="odd">
-<td align="left">Baseline fear of movement</td>
-<td align="left">Education</td>
-<td align="right">-1</td>
-<td align="right">1.684</td>
-<td align="right">0.104</td>
-<td align="right">-0.020</td>
-<td align="right">0.228</td>
-<td align="right">0.099</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline fear of movement</td>
-<td align="left">Education</td>
-<td align="right">0</td>
-<td align="right">2.348</td>
-<td align="right">0.238</td>
-<td align="right">0.151</td>
-<td align="right">0.326</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="odd">
-<td align="left">Baseline fear of movement</td>
-<td align="left">Education</td>
-<td align="right">1</td>
-<td align="right">3.012</td>
-<td align="right">0.373</td>
-<td align="right">0.248</td>
-<td align="right">0.498</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline fear of movement</td>
-<td align="left">No-intervention</td>
-<td align="right">-1</td>
-<td align="right">1.684</td>
-<td align="right">0.302</td>
-<td align="right">0.180</td>
-<td align="right">0.423</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="odd">
-<td align="left">Baseline fear of movement</td>
-<td align="left">No-intervention</td>
-<td align="right">0</td>
-<td align="right">2.348</td>
-<td align="right">0.418</td>
-<td align="right">0.331</td>
-<td align="right">0.504</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline fear of movement</td>
-<td align="left">No-intervention</td>
-<td align="right">1</td>
-<td align="right">3.012</td>
-<td align="right">0.534</td>
-<td align="right">0.410</td>
-<td align="right">0.657</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">-1</td>
@@ -2243,6 +3594,7 @@ cond_unadj %&gt;% kable(digits = 3)</code></pre>
 <td align="right">0.030</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">0</td>
@@ -2253,6 +3605,7 @@ cond_unadj %&gt;% kable(digits = 3)</code></pre>
 <td align="right">0.000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">1</td>
@@ -2263,8 +3616,9 @@ cond_unadj %&gt;% kable(digits = 3)</code></pre>
 <td align="right">0.000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
-<td align="left">No-intervention</td>
+<td align="left">None</td>
 <td align="right">-1</td>
 <td align="right">3.374</td>
 <td align="right">0.337</td>
@@ -2273,8 +3627,9 @@ cond_unadj %&gt;% kable(digits = 3)</code></pre>
 <td align="right">0.000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
-<td align="left">No-intervention</td>
+<td align="left">None</td>
 <td align="right">0</td>
 <td align="right">5.142</td>
 <td align="right">0.446</td>
@@ -2283,8 +3638,9 @@ cond_unadj %&gt;% kable(digits = 3)</code></pre>
 <td align="right">0.000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
-<td align="left">No-intervention</td>
+<td align="left">None</td>
 <td align="right">1</td>
 <td align="right">6.910</td>
 <td align="right">0.555</td>
@@ -2292,25 +3648,159 @@ cond_unadj %&gt;% kable(digits = 3)</code></pre>
 <td align="right">0.679</td>
 <td align="right">0.000</td>
 </tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">-1</td>
+<td align="right">1.684</td>
+<td align="right">0.104</td>
+<td align="right">-0.020</td>
+<td align="right">0.228</td>
+<td align="right">0.099</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">0</td>
+<td align="right">2.348</td>
+<td align="right">0.238</td>
+<td align="right">0.151</td>
+<td align="right">0.326</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">1</td>
+<td align="right">3.012</td>
+<td align="right">0.373</td>
+<td align="right">0.248</td>
+<td align="right">0.498</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">-1</td>
+<td align="right">1.684</td>
+<td align="right">0.302</td>
+<td align="right">0.180</td>
+<td align="right">0.423</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">0</td>
+<td align="right">2.348</td>
+<td align="right">0.418</td>
+<td align="right">0.331</td>
+<td align="right">0.504</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">1</td>
+<td align="right">3.012</td>
+<td align="right">0.534</td>
+<td align="right">0.410</td>
+<td align="right">0.657</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">-1</td>
+<td align="right">3.729</td>
+<td align="right">0.385</td>
+<td align="right">0.256</td>
+<td align="right">0.513</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">0</td>
+<td align="right">5.795</td>
+<td align="right">0.247</td>
+<td align="right">0.159</td>
+<td align="right">0.335</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">1</td>
+<td align="right">7.862</td>
+<td align="right">0.109</td>
+<td align="right">-0.011</td>
+<td align="right">0.229</td>
+<td align="right">0.075</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">-1</td>
+<td align="right">3.729</td>
+<td align="right">0.543</td>
+<td align="right">0.426</td>
+<td align="right">0.661</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">0</td>
+<td align="right">5.795</td>
+<td align="right">0.406</td>
+<td align="right">0.320</td>
+<td align="right">0.493</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">1</td>
+<td align="right">7.862</td>
+<td align="right">0.270</td>
+<td align="right">0.145</td>
+<td align="right">0.395</td>
+<td align="right">0.000</td>
+</tr>
 </tbody>
 </table>
 <pre class="r"><code>cond_adj %&gt;% kable(digits = 3)</code></pre>
-<table style="width:99%;">
+<table>
 <colgroup>
-<col width="26%" />
-<col width="16%" />
-<col width="9%" />
-<col width="16%" />
-<col width="11%" />
-<col width="7%" />
+<col width="15%" />
+<col width="24%" />
+<col width="10%" />
+<col width="5%" />
+<col width="14%" />
+<col width="10%" />
 <col width="6%" />
-<col width="8%" />
+<col width="5%" />
+<col width="7%" />
 </colgroup>
 <thead>
 <tr class="header">
+<th align="left">Outcome</th>
 <th align="left">Var</th>
 <th align="left">Comparator</th>
-<th align="right">level_SD</th>
+<th align="right">level</th>
 <th align="right">moderator_value</th>
 <th align="right">difference</th>
 <th align="right">lower</th>
@@ -2320,126 +3810,7 @@ cond_unadj %&gt;% kable(digits = 3)</code></pre>
 </thead>
 <tbody>
 <tr class="odd">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">Education</td>
-<td align="right">-1</td>
-<td align="right">3.729</td>
-<td align="right">0.393</td>
-<td align="right">0.264</td>
-<td align="right">0.521</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">Education</td>
-<td align="right">0</td>
-<td align="right">5.795</td>
-<td align="right">0.246</td>
-<td align="right">0.159</td>
-<td align="right">0.333</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="odd">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">Education</td>
-<td align="right">1</td>
-<td align="right">7.862</td>
-<td align="right">0.100</td>
-<td align="right">-0.020</td>
-<td align="right">0.219</td>
-<td align="right">0.101</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">No-intervention</td>
-<td align="right">-1</td>
-<td align="right">3.729</td>
-<td align="right">0.529</td>
-<td align="right">0.412</td>
-<td align="right">0.646</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="odd">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">No-intervention</td>
-<td align="right">0</td>
-<td align="right">5.795</td>
-<td align="right">0.394</td>
-<td align="right">0.308</td>
-<td align="right">0.480</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">No-intervention</td>
-<td align="right">1</td>
-<td align="right">7.862</td>
-<td align="right">0.259</td>
-<td align="right">0.135</td>
-<td align="right">0.383</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="odd">
-<td align="left">Baseline fear of movement</td>
-<td align="left">Education</td>
-<td align="right">-1</td>
-<td align="right">1.684</td>
-<td align="right">0.083</td>
-<td align="right">-0.039</td>
-<td align="right">0.206</td>
-<td align="right">0.181</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline fear of movement</td>
-<td align="left">Education</td>
-<td align="right">0</td>
-<td align="right">2.348</td>
-<td align="right">0.243</td>
-<td align="right">0.156</td>
-<td align="right">0.330</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="odd">
-<td align="left">Baseline fear of movement</td>
-<td align="left">Education</td>
-<td align="right">1</td>
-<td align="right">3.012</td>
-<td align="right">0.403</td>
-<td align="right">0.277</td>
-<td align="right">0.529</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline fear of movement</td>
-<td align="left">No-intervention</td>
-<td align="right">-1</td>
-<td align="right">1.684</td>
-<td align="right">0.262</td>
-<td align="right">0.140</td>
-<td align="right">0.384</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="odd">
-<td align="left">Baseline fear of movement</td>
-<td align="left">No-intervention</td>
-<td align="right">0</td>
-<td align="right">2.348</td>
-<td align="right">0.402</td>
-<td align="right">0.316</td>
-<td align="right">0.488</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline fear of movement</td>
-<td align="left">No-intervention</td>
-<td align="right">1</td>
-<td align="right">3.012</td>
-<td align="right">0.543</td>
-<td align="right">0.420</td>
-<td align="right">0.665</td>
-<td align="right">0.000</td>
-</tr>
-<tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">-1</td>
@@ -2450,6 +3821,7 @@ cond_unadj %&gt;% kable(digits = 3)</code></pre>
 <td align="right">0.034</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">0</td>
@@ -2460,6 +3832,7 @@ cond_unadj %&gt;% kable(digits = 3)</code></pre>
 <td align="right">0.000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">1</td>
@@ -2470,8 +3843,9 @@ cond_unadj %&gt;% kable(digits = 3)</code></pre>
 <td align="right">0.000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
-<td align="left">No-intervention</td>
+<td align="left">None</td>
 <td align="right">-1</td>
 <td align="right">3.374</td>
 <td align="right">0.320</td>
@@ -2480,8 +3854,9 @@ cond_unadj %&gt;% kable(digits = 3)</code></pre>
 <td align="right">0.000</td>
 </tr>
 <tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
-<td align="left">No-intervention</td>
+<td align="left">None</td>
 <td align="right">0</td>
 <td align="right">5.142</td>
 <td align="right">0.436</td>
@@ -2490,8 +3865,9 @@ cond_unadj %&gt;% kable(digits = 3)</code></pre>
 <td align="right">0.000</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
-<td align="left">No-intervention</td>
+<td align="left">None</td>
 <td align="right">1</td>
 <td align="right">6.910</td>
 <td align="right">0.553</td>
@@ -2499,17 +3875,149 @@ cond_unadj %&gt;% kable(digits = 3)</code></pre>
 <td align="right">0.676</td>
 <td align="right">0.000</td>
 </tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">-1</td>
+<td align="right">1.684</td>
+<td align="right">0.083</td>
+<td align="right">-0.039</td>
+<td align="right">0.206</td>
+<td align="right">0.181</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">0</td>
+<td align="right">2.348</td>
+<td align="right">0.243</td>
+<td align="right">0.156</td>
+<td align="right">0.330</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">1</td>
+<td align="right">3.012</td>
+<td align="right">0.403</td>
+<td align="right">0.277</td>
+<td align="right">0.529</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">-1</td>
+<td align="right">1.684</td>
+<td align="right">0.262</td>
+<td align="right">0.140</td>
+<td align="right">0.384</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">0</td>
+<td align="right">2.348</td>
+<td align="right">0.402</td>
+<td align="right">0.316</td>
+<td align="right">0.488</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">1</td>
+<td align="right">3.012</td>
+<td align="right">0.543</td>
+<td align="right">0.420</td>
+<td align="right">0.665</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">-1</td>
+<td align="right">3.729</td>
+<td align="right">0.393</td>
+<td align="right">0.264</td>
+<td align="right">0.521</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">0</td>
+<td align="right">5.795</td>
+<td align="right">0.246</td>
+<td align="right">0.159</td>
+<td align="right">0.333</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">1</td>
+<td align="right">7.862</td>
+<td align="right">0.100</td>
+<td align="right">-0.020</td>
+<td align="right">0.219</td>
+<td align="right">0.101</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">-1</td>
+<td align="right">3.729</td>
+<td align="right">0.529</td>
+<td align="right">0.412</td>
+<td align="right">0.646</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">0</td>
+<td align="right">5.795</td>
+<td align="right">0.394</td>
+<td align="right">0.308</td>
+<td align="right">0.480</td>
+<td align="right">0.000</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">1</td>
+<td align="right">7.862</td>
+<td align="right">0.259</td>
+<td align="right">0.135</td>
+<td align="right">0.383</td>
+<td align="right">0.000</td>
+</tr>
 </tbody>
 </table>
 </div>
-<div id="robustness-of-the-three-consistent-moderators" class="section level3">
-<h3>Robustness of the three consistent moderators</h3>
-<pre class="r"><code># (a) HC3 heteroskedasticity-robust standard errors
-hc3_res = imap(key3, function(x, y) {
-  mod = lm(as.formula(paste0(&quot;t2_PEM_avg ~ t1_PEM_avg + group*&quot;, x)), data = for_mod)
+<div id="robustness-of-the-consistent-moderators" class="section level3">
+<h3>Robustness of the consistent moderators</h3>
+<pre class="r"><code># (a) HC3 heteroskedasticity-robust standard errors (t tests, as lmtest::coeftest)
+hc3_res = pmap(consistent, function(Outcome, outcome, baseline, Var, x) {
+  mod = lm(as.formula(paste0(outcome, &quot; ~ &quot;, baseline, &quot; + group*&quot;, x)), data = for_mod)
   idx = grep(&quot;:&quot;, names(coef(mod)), fixed = TRUE)
   se_hc3 = sqrt(diag(vcovHC(mod, type = &quot;HC3&quot;)))[idx]
-  data.frame(Var = y, Comparator = c(&quot;Education&quot;, &quot;None&quot;),
+  data.frame(Outcome = Outcome, Var = Var, Comparator = c(&quot;Education&quot;, &quot;None&quot;),
              interaction = -coef(mod)[idx], se_model = summary(mod)$coefficients[idx, 2],
              se_HC3 = se_hc3,
              p_HC3 = 2 * pt(-abs(coef(mod)[idx] / se_hc3), mod$df.residual),
@@ -2518,15 +4026,17 @@ hc3_res = imap(key3, function(x, y) {
 hc3_res %&gt;% kable(digits = 4)</code></pre>
 <table style="width:99%;">
 <colgroup>
-<col width="36%" />
-<col width="15%" />
-<col width="16%" />
+<col width="19%" />
+<col width="29%" />
 <col width="12%" />
-<col width="9%" />
-<col width="9%" />
+<col width="13%" />
+<col width="10%" />
+<col width="7%" />
+<col width="7%" />
 </colgroup>
 <thead>
 <tr class="header">
+<th align="left">Outcome</th>
 <th align="left">Var</th>
 <th align="left">Comparator</th>
 <th align="right">interaction</th>
@@ -2537,38 +4047,7 @@ hc3_res %&gt;% kable(digits = 4)</code></pre>
 </thead>
 <tbody>
 <tr class="odd">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">Education</td>
-<td align="right">-0.1377</td>
-<td align="right">0.0449</td>
-<td align="right">0.0505</td>
-<td align="right">0.0067</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">None</td>
-<td align="right">-0.1369</td>
-<td align="right">0.0433</td>
-<td align="right">0.0456</td>
-<td align="right">0.0028</td>
-</tr>
-<tr class="odd">
-<td align="left">Baseline fear of movement</td>
-<td align="left">Education</td>
-<td align="right">0.1344</td>
-<td align="right">0.0448</td>
-<td align="right">0.0546</td>
-<td align="right">0.0142</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline fear of movement</td>
-<td align="left">None</td>
-<td align="right">0.1160</td>
-<td align="right">0.0441</td>
-<td align="right">0.0551</td>
-<td align="right">0.0360</td>
-</tr>
-<tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">0.1322</td>
@@ -2577,6 +4056,7 @@ hc3_res %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0014</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">None</td>
 <td align="right">0.1089</td>
@@ -2584,28 +4064,79 @@ hc3_res %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0453</td>
 <td align="right">0.0168</td>
 </tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">0.1344</td>
+<td align="right">0.0448</td>
+<td align="right">0.0546</td>
+<td align="right">0.0142</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">0.1160</td>
+<td align="right">0.0441</td>
+<td align="right">0.0551</td>
+<td align="right">0.0360</td>
+</tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">-0.1377</td>
+<td align="right">0.0449</td>
+<td align="right">0.0505</td>
+<td align="right">0.0067</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">-0.1369</td>
+<td align="right">0.0433</td>
+<td align="right">0.0456</td>
+<td align="right">0.0028</td>
+</tr>
 </tbody>
 </table>
-<pre class="r"><code># (b) Mutual adjustment: all three interactions in one model, plus a joint F test
-mutual = lm(t2_PEM_avg ~ t1_PEM_avg + group*(t1_ASE_pain_avg + t1_TSK_avg + t1_pain),
-            data = for_mod)
-no_int = lm(t2_PEM_avg ~ t1_PEM_avg + group + t1_ASE_pain_avg + t1_TSK_avg + t1_pain,
-            data = for_mod)
-mutual_res = tidy_int(mutual)
+<pre class="r"><code># (b) Mutual adjustment: each outcome&#39;s consistent moderators in one model, with a
+# joint F test of all their interactions (needs at least 2 consistent moderators)
+mutual = consistent %&gt;%
+  group_by(Outcome, outcome, baseline) %&gt;%
+  filter(n() &gt;= 2) %&gt;%
+  summarise(xs = list(x), labels = list(Var), .groups = &quot;drop&quot;) %&gt;%
+  pmap(function(Outcome, outcome, baseline, xs, labels) {
+    full = lm(as.formula(paste0(outcome, &quot; ~ &quot;, baseline, &quot; + group*(&quot;,
+                                paste(xs, collapse = &quot; + &quot;), &quot;)&quot;)), data = for_mod)
+    reduced = lm(as.formula(paste0(outcome, &quot; ~ &quot;, baseline, &quot; + group + &quot;,
+                                   paste(xs, collapse = &quot; + &quot;))), data = for_mod)
+    list(estimates = tidy_int(full) %&gt;%
+           mutate(Outcome = Outcome, Var = labels[match(Term, xs)], .before = 1),
+         joint_p = data.frame(Outcome = Outcome, joint_F_p = anova(reduced, full)$`Pr(&gt;F)`[2]))
+  })
+mutual_res = map(mutual, &quot;estimates&quot;) %&gt;% list_rbind()
+mutual_joint = map(mutual, &quot;joint_p&quot;) %&gt;% list_rbind()
 mutual_res %&gt;% kable(digits = 4)</code></pre>
 <table style="width:99%;">
 <colgroup>
-<col width="21%" />
-<col width="15%" />
-<col width="5%" />
-<col width="16%" />
-<col width="10%" />
+<col width="14%" />
+<col width="22%" />
+<col width="13%" />
 <col width="9%" />
-<col width="9%" />
+<col width="3%" />
 <col width="10%" />
+<col width="6%" />
+<col width="6%" />
+<col width="6%" />
+<col width="6%" />
 </colgroup>
 <thead>
 <tr class="header">
+<th align="left">Outcome</th>
+<th align="left">Var</th>
 <th align="left">Term</th>
 <th align="left">Comparator</th>
 <th align="right">n</th>
@@ -2618,46 +4149,8 @@ mutual_res %&gt;% kable(digits = 4)</code></pre>
 </thead>
 <tbody>
 <tr class="odd">
-<td align="left">t1_ASE_pain_avg</td>
-<td align="left">Education</td>
-<td align="right">408</td>
-<td align="right">-0.0615</td>
-<td align="right">-0.1644</td>
-<td align="right">0.0414</td>
-<td align="right">0.0523</td>
-<td align="right">0.2407</td>
-</tr>
-<tr class="even">
-<td align="left">t1_ASE_pain_avg</td>
-<td align="left">None</td>
-<td align="right">408</td>
-<td align="right">-0.0725</td>
-<td align="right">-0.1720</td>
-<td align="right">0.0270</td>
-<td align="right">0.0506</td>
-<td align="right">0.1528</td>
-</tr>
-<tr class="odd">
-<td align="left">t1_TSK_avg</td>
-<td align="left">Education</td>
-<td align="right">408</td>
-<td align="right">0.0746</td>
-<td align="right">-0.0254</td>
-<td align="right">0.1745</td>
-<td align="right">0.0508</td>
-<td align="right">0.1432</td>
-</tr>
-<tr class="even">
-<td align="left">t1_TSK_avg</td>
-<td align="left">None</td>
-<td align="right">408</td>
-<td align="right">0.0453</td>
-<td align="right">-0.0528</td>
-<td align="right">0.1434</td>
-<td align="right">0.0499</td>
-<td align="right">0.3648</td>
-</tr>
-<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline Pain</td>
 <td align="left">t1_pain</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -2668,6 +4161,8 @@ mutual_res %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0650</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline Pain</td>
 <td align="left">t1_pain</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -2677,46 +4172,114 @@ mutual_res %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0465</td>
 <td align="right">0.0907</td>
 </tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">t1_TSK_avg</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.0746</td>
+<td align="right">-0.0254</td>
+<td align="right">0.1745</td>
+<td align="right">0.0508</td>
+<td align="right">0.1432</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">t1_TSK_avg</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.0453</td>
+<td align="right">-0.0528</td>
+<td align="right">0.1434</td>
+<td align="right">0.0499</td>
+<td align="right">0.3648</td>
+</tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">t1_ASE_pain_avg</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.0615</td>
+<td align="right">-0.1644</td>
+<td align="right">0.0414</td>
+<td align="right">0.0523</td>
+<td align="right">0.2407</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">t1_ASE_pain_avg</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0725</td>
+<td align="right">-0.1720</td>
+<td align="right">0.0270</td>
+<td align="right">0.0506</td>
+<td align="right">0.1528</td>
+</tr>
 </tbody>
 </table>
-<pre class="r"><code>mutual_joint = anova(no_int, mutual)
-mutual_joint</code></pre>
-<pre><code>## Analysis of Variance Table
-## 
-## Model 1: t2_PEM_avg ~ t1_PEM_avg + group + t1_ASE_pain_avg + t1_TSK_avg + 
-##     t1_pain
-## Model 2: t2_PEM_avg ~ t1_PEM_avg + group * (t1_ASE_pain_avg + t1_TSK_avg + 
-##     t1_pain)
-##   Res.Df    RSS Df Sum of Sq      F   Pr(&gt;F)   
-## 1    401 52.175                                
-## 2    395 49.701  6    2.4736 3.2764 0.003713 **
-## ---
-## Signif. codes:  0 &#39;***&#39; 0.001 &#39;**&#39; 0.01 &#39;*&#39; 0.05 &#39;.&#39; 0.1 &#39; &#39; 1</code></pre>
-<pre class="r"><code># Correlations among the moderators, baseline activity, and baseline exercise mindset
-cor(df[, c(unname(key3), &quot;t1_PASE_total&quot;, &quot;t1_PEM_avg&quot;)]) %&gt;% round(2)</code></pre>
-<pre><code>##                 t1_ASE_pain_avg t1_TSK_avg t1_pain t1_PASE_total t1_PEM_avg
-## t1_ASE_pain_avg            1.00      -0.44   -0.37          0.23       0.41
-## t1_TSK_avg                -0.44       1.00    0.28         -0.19      -0.44
-## t1_pain                   -0.37       0.28    1.00         -0.13      -0.31
-## t1_PASE_total              0.23      -0.19   -0.13          1.00       0.34
-## t1_PEM_avg                 0.41      -0.44   -0.31          0.34       1.00</code></pre>
-<pre class="r"><code># (c) Baseline exercise mindset as a moderator, then added to each moderator model
-for_pem = for_mod %&gt;% mutate(z_PEM = scale(t1_PEM_avg)[,1])
-pem_res = tidy_int(lm(t2_PEM_avg ~ group*z_PEM, data = for_pem))
-pem_res %&gt;% kable(digits = 4)</code></pre>
+<pre class="r"><code>mutual_joint %&gt;% kable(digits = 4)</code></pre>
+<table>
+<thead>
+<tr class="header">
+<th align="left">Outcome</th>
+<th align="right">joint_F_p</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="right">0.0037</td>
+</tr>
+</tbody>
+</table>
+<pre class="r"><code># Correlations among the moderators, baseline activity, and baseline mindsets
+cor(df[, c(unique(consistent$x), &quot;t1_PASE_total&quot;, &quot;t1_PEM_avg&quot;, &quot;t1_OAcomp&quot;)],
+    use = &quot;pairwise.complete.obs&quot;) %&gt;% round(2)</code></pre>
+<pre><code>##                 t1_pain t1_TSK_avg t1_ASE_pain_avg t1_PASE_total t1_PEM_avg
+## t1_pain            1.00       0.28           -0.37         -0.13      -0.31
+## t1_TSK_avg         0.28       1.00           -0.44         -0.19      -0.44
+## t1_ASE_pain_avg   -0.37      -0.44            1.00          0.23       0.41
+## t1_PASE_total     -0.13      -0.19            0.23          1.00       0.34
+## t1_PEM_avg        -0.31      -0.44            0.41          0.34       1.00
+## t1_OAcomp         -0.31      -0.42            0.62          0.18       0.45
+##                 t1_OAcomp
+## t1_pain             -0.31
+## t1_TSK_avg          -0.42
+## t1_ASE_pain_avg      0.62
+## t1_PASE_total        0.18
+## t1_PEM_avg           0.45
+## t1_OAcomp            1.00</code></pre>
+<pre class="r"><code># (c) The outcome&#39;s own baseline as a moderator (&quot;room to improve&quot;), then added to
+# each consistent moderator model
+for_base = for_mod %&gt;%
+  mutate(z_base_t2_PEM_avg = scale(t1_PEM_avg)[,1],
+         z_base_t2_OAcomp = scale(t1_OAcomp)[,1])
+base_res = pmap(primary, function(Outcome, outcome, baseline) {
+  zb = paste0(&quot;z_base_&quot;, outcome)
+  tidy_int(lm(as.formula(paste0(outcome, &quot; ~ group*&quot;, zb)), data = for_base)) %&gt;%
+    mutate(Outcome = Outcome, .before = 1)
+}) %&gt;% list_rbind()
+base_res %&gt;% kable(digits = 4)</code></pre>
 <table>
 <colgroup>
-<col width="9%" />
-<col width="17%" />
-<col width="6%" />
 <col width="18%" />
+<col width="19%" />
+<col width="11%" />
+<col width="4%" />
 <col width="12%" />
-<col width="12%" />
-<col width="10%" />
-<col width="12%" />
+<col width="8%" />
+<col width="8%" />
+<col width="7%" />
+<col width="8%" />
 </colgroup>
 <thead>
 <tr class="header">
+<th align="left">Outcome</th>
 <th align="left">Term</th>
 <th align="left">Comparator</th>
 <th align="right">n</th>
@@ -2729,45 +4292,73 @@ pem_res %&gt;% kable(digits = 4)</code></pre>
 </thead>
 <tbody>
 <tr class="odd">
-<td align="left">z_PEM</td>
+<td align="left">Exercise mindset</td>
+<td align="left">z_base_t2_PEM_avg</td>
 <td align="left">Education</td>
 <td align="right">408</td>
 <td align="right">-0.1576</td>
 <td align="right">-0.2473</td>
 <td align="right">-0.0680</td>
 <td align="right">0.0456</td>
-<td align="right">6e-04</td>
+<td align="right">0.0006</td>
 </tr>
 <tr class="even">
-<td align="left">z_PEM</td>
+<td align="left">Exercise mindset</td>
+<td align="left">z_base_t2_PEM_avg</td>
 <td align="left">None</td>
 <td align="right">408</td>
 <td align="right">-0.1717</td>
 <td align="right">-0.2578</td>
 <td align="right">-0.0857</td>
 <td align="right">0.0438</td>
-<td align="right">1e-04</td>
+<td align="right">0.0001</td>
+</tr>
+<tr class="odd">
+<td align="left">OA mindset</td>
+<td align="left">z_base_t2_OAcomp</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.3374</td>
+<td align="right">-0.7245</td>
+<td align="right">0.0498</td>
+<td align="right">0.1969</td>
+<td align="right">0.0874</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="left">z_base_t2_OAcomp</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.5828</td>
+<td align="right">-0.9853</td>
+<td align="right">-0.1803</td>
+<td align="right">0.2047</td>
+<td align="right">0.0046</td>
 </tr>
 </tbody>
 </table>
-<pre class="r"><code>pem_adj_res = imap(key3, function(x, y) {
-  mod = lm(as.formula(paste0(&quot;t2_PEM_avg ~ group*z_PEM + group*&quot;, x)), data = for_pem)
-  tidy_int(mod) %&gt;% filter(Term == x) %&gt;% mutate(Var = y, .before = 1) %&gt;% select(-Term)
+<pre class="r"><code>base_adj_res = pmap(consistent, function(Outcome, outcome, baseline, Var, x) {
+  zb = paste0(&quot;z_base_&quot;, outcome)
+  mod = lm(as.formula(paste0(outcome, &quot; ~ group*&quot;, zb, &quot; + group*&quot;, x)), data = for_base)
+  tidy_int(mod) %&gt;% filter(Term != zb) %&gt;%
+    mutate(Outcome = Outcome, Var = Var, .before = 1) %&gt;% select(-Term)
 }) %&gt;% list_rbind()
-pem_adj_res %&gt;% kable(digits = 4)</code></pre>
-<table>
+base_adj_res %&gt;% kable(digits = 4)</code></pre>
+<table style="width:99%;">
 <colgroup>
-<col width="30%" />
-<col width="13%" />
-<col width="4%" />
-<col width="14%" />
-<col width="9%" />
-<col width="9%" />
-<col width="8%" />
-<col width="9%" />
+<col width="16%" />
+<col width="25%" />
+<col width="10%" />
+<col width="3%" />
+<col width="11%" />
+<col width="7%" />
+<col width="7%" />
+<col width="6%" />
+<col width="7%" />
 </colgroup>
 <thead>
 <tr class="header">
+<th align="left">Outcome</th>
 <th align="left">Var</th>
 <th align="left">Comparator</th>
 <th align="right">n</th>
@@ -2780,46 +4371,7 @@ pem_adj_res %&gt;% kable(digits = 4)</code></pre>
 </thead>
 <tbody>
 <tr class="odd">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">Education</td>
-<td align="right">408</td>
-<td align="right">-0.0974</td>
-<td align="right">-0.1938</td>
-<td align="right">-0.0010</td>
-<td align="right">0.0490</td>
-<td align="right">0.0476</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline self-efficacy</td>
-<td align="left">None</td>
-<td align="right">408</td>
-<td align="right">-0.0882</td>
-<td align="right">-0.1790</td>
-<td align="right">0.0026</td>
-<td align="right">0.0462</td>
-<td align="right">0.0568</td>
-</tr>
-<tr class="odd">
-<td align="left">Baseline fear of movement</td>
-<td align="left">Education</td>
-<td align="right">408</td>
-<td align="right">0.0879</td>
-<td align="right">-0.0107</td>
-<td align="right">0.1865</td>
-<td align="right">0.0501</td>
-<td align="right">0.0805</td>
-</tr>
-<tr class="even">
-<td align="left">Baseline fear of movement</td>
-<td align="left">None</td>
-<td align="right">408</td>
-<td align="right">0.0578</td>
-<td align="right">-0.0356</td>
-<td align="right">0.1512</td>
-<td align="right">0.0475</td>
-<td align="right">0.2247</td>
-</tr>
-<tr class="odd">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">408</td>
@@ -2830,6 +4382,7 @@ pem_adj_res %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0360</td>
 </tr>
 <tr class="even">
+<td align="left">Exercise mindset</td>
 <td align="left">Baseline Pain</td>
 <td align="left">None</td>
 <td align="right">408</td>
@@ -2839,36 +4392,75 @@ pem_adj_res %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0443</td>
 <td align="right">0.1111</td>
 </tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.0879</td>
+<td align="right">-0.0107</td>
+<td align="right">0.1865</td>
+<td align="right">0.0501</td>
+<td align="right">0.0805</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.0578</td>
+<td align="right">-0.0356</td>
+<td align="right">0.1512</td>
+<td align="right">0.0475</td>
+<td align="right">0.2247</td>
+</tr>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.0974</td>
+<td align="right">-0.1938</td>
+<td align="right">-0.0010</td>
+<td align="right">0.0490</td>
+<td align="right">0.0476</td>
+</tr>
+<tr class="even">
+<td align="left">Exercise mindset</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0882</td>
+<td align="right">-0.1790</td>
+<td align="right">0.0026</td>
+<td align="right">0.0462</td>
+<td align="right">0.0568</td>
+</tr>
 </tbody>
 </table>
 </div>
-<div id="other-outcomes" class="section level3">
-<h3>Other outcomes</h3>
-<p>The same interaction models for the postintervention OA mindset
-composite and for 1-month outcomes, each adjusted for its own baseline
+<div id="durability-and-related-1-month-outcomes" class="section level3">
+<h3>Durability and related 1-month outcomes</h3>
+<p>The consistent moderators applied to 1-month mindsets, pain
+self-efficacy, and fear of movement, each adjusted for its own baseline
 value.</p>
-<pre class="r"><code>other_outcomes = tribble(
+<pre class="r"><code>month1 = tribble(
   ~Outcome, ~outcome, ~baseline,
-  &quot;OA mindset composite, postintervention&quot;, &quot;t2_OAcomp&quot;, &quot;t1_OAcomp&quot;,
   &quot;Exercise mindset, 1 month&quot;, &quot;t3_PEM_avg&quot;, &quot;t1_PEM_avg&quot;,
-  &quot;Physical activity (PASE), 1 month&quot;, &quot;t3_PASE_total&quot;, &quot;t1_PASE_total&quot;,
+  &quot;OA mindset, 1 month&quot;, &quot;t3_OAcomp&quot;, &quot;t1_OAcomp&quot;,
   &quot;Pain self-efficacy (ASES), 1 month&quot;, &quot;t3_ASE_pain_avg&quot;, &quot;t1_ASE_pain_avg&quot;,
-  &quot;Fear of movement (BFMS-OA), 1 month&quot;, &quot;t3_TSK_avg&quot;, &quot;t1_TSK_avg&quot;,
-  &quot;Pain intensity (NRS), 1 month&quot;, &quot;t3_pain&quot;, &quot;t1_pain&quot;)
-other_res = pmap(other_outcomes, function(Outcome, outcome, baseline) {
-  imap(key3, ~ fit_mod(.x, .y, outcome = outcome, baseline = baseline)) %&gt;%
-    list_rbind() %&gt;%
-    mutate(Outcome = Outcome, .before = 1)
-}) %&gt;% list_rbind()
+  &quot;Fear of movement (BFMS-OA), 1 month&quot;, &quot;t3_TSK_avg&quot;, &quot;t1_TSK_avg&quot;)
+key_mods = all_mods[all_mods %in% consistent$x]
+other_res = fit_screen(outcomes = month1, mods = key_mods)
 other_res %&gt;% kable(digits = 4)</code></pre>
-<table>
+<table style="width:99%;">
 <colgroup>
-<col width="31%" />
-<col width="20%" />
-<col width="8%" />
-<col width="3%" />
+<col width="30%" />
+<col width="21%" />
 <col width="9%" />
-<col width="7%" />
+<col width="3%" />
+<col width="10%" />
+<col width="6%" />
 <col width="6%" />
 <col width="5%" />
 <col width="6%" />
@@ -2888,70 +4480,26 @@ other_res %&gt;% kable(digits = 4)</code></pre>
 </thead>
 <tbody>
 <tr class="odd">
-<td align="left">OA mindset composite, postintervention</td>
-<td align="left">Baseline self-efficacy</td>
-<td align="left">Education</td>
-<td align="right">408</td>
-<td align="right">-0.0874</td>
-<td align="right">-0.4805</td>
-<td align="right">0.3058</td>
-<td align="right">0.2000</td>
-<td align="right">0.6624</td>
-</tr>
-<tr class="even">
-<td align="left">OA mindset composite, postintervention</td>
-<td align="left">Baseline self-efficacy</td>
-<td align="left">None</td>
-<td align="right">408</td>
-<td align="right">-0.1891</td>
-<td align="right">-0.5668</td>
-<td align="right">0.1887</td>
-<td align="right">0.1921</td>
-<td align="right">0.3257</td>
-</tr>
-<tr class="odd">
-<td align="left">OA mindset composite, postintervention</td>
-<td align="left">Baseline fear of movement</td>
-<td align="left">Education</td>
-<td align="right">408</td>
-<td align="right">0.2886</td>
-<td align="right">-0.1001</td>
-<td align="right">0.6774</td>
-<td align="right">0.1978</td>
-<td align="right">0.1452</td>
-</tr>
-<tr class="even">
-<td align="left">OA mindset composite, postintervention</td>
-<td align="left">Baseline fear of movement</td>
-<td align="left">None</td>
-<td align="right">408</td>
-<td align="right">0.4189</td>
-<td align="right">0.0344</td>
-<td align="right">0.8033</td>
-<td align="right">0.1956</td>
-<td align="right">0.0328</td>
-</tr>
-<tr class="odd">
-<td align="left">OA mindset composite, postintervention</td>
+<td align="left">Exercise mindset, 1 month</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">408</td>
-<td align="right">0.4230</td>
-<td align="right">0.0348</td>
-<td align="right">0.8112</td>
-<td align="right">0.1975</td>
-<td align="right">0.0328</td>
+<td align="right">0.0361</td>
+<td align="right">-0.0468</td>
+<td align="right">0.1190</td>
+<td align="right">0.0422</td>
+<td align="right">0.3925</td>
 </tr>
 <tr class="even">
-<td align="left">OA mindset composite, postintervention</td>
+<td align="left">Exercise mindset, 1 month</td>
 <td align="left">Baseline Pain</td>
 <td align="left">None</td>
 <td align="right">408</td>
-<td align="right">0.5907</td>
-<td align="right">0.2075</td>
-<td align="right">0.9738</td>
-<td align="right">0.1949</td>
-<td align="right">0.0026</td>
+<td align="right">-0.0014</td>
+<td align="right">-0.0830</td>
+<td align="right">0.0801</td>
+<td align="right">0.0415</td>
+<td align="right">0.9723</td>
 </tr>
 <tr class="odd">
 <td align="left">Exercise mindset, 1 month</td>
@@ -2998,92 +4546,92 @@ other_res %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.5692</td>
 </tr>
 <tr class="odd">
-<td align="left">Exercise mindset, 1 month</td>
+<td align="left">OA mindset, 1 month</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">408</td>
-<td align="right">0.0361</td>
-<td align="right">-0.0468</td>
-<td align="right">0.1190</td>
-<td align="right">0.0422</td>
-<td align="right">0.3925</td>
+<td align="right">0.6044</td>
+<td align="right">0.1990</td>
+<td align="right">1.0098</td>
+<td align="right">0.2062</td>
+<td align="right">0.0036</td>
 </tr>
 <tr class="even">
-<td align="left">Exercise mindset, 1 month</td>
+<td align="left">OA mindset, 1 month</td>
 <td align="left">Baseline Pain</td>
 <td align="left">None</td>
 <td align="right">408</td>
-<td align="right">-0.0014</td>
-<td align="right">-0.0830</td>
-<td align="right">0.0801</td>
-<td align="right">0.0415</td>
-<td align="right">0.9723</td>
+<td align="right">0.4258</td>
+<td align="right">0.0257</td>
+<td align="right">0.8260</td>
+<td align="right">0.2036</td>
+<td align="right">0.0371</td>
 </tr>
 <tr class="odd">
-<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">OA mindset, 1 month</td>
 <td align="left">Baseline self-efficacy</td>
 <td align="left">Education</td>
 <td align="right">408</td>
-<td align="right">-13.1954</td>
-<td align="right">-32.0022</td>
-<td align="right">5.6115</td>
-<td align="right">9.5665</td>
-<td align="right">0.1686</td>
+<td align="right">-0.2518</td>
+<td align="right">-0.6647</td>
+<td align="right">0.1612</td>
+<td align="right">0.2101</td>
+<td align="right">0.2314</td>
 </tr>
 <tr class="even">
-<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">OA mindset, 1 month</td>
 <td align="left">Baseline self-efficacy</td>
 <td align="left">None</td>
 <td align="right">408</td>
-<td align="right">-7.9119</td>
-<td align="right">-26.1354</td>
-<td align="right">10.3116</td>
-<td align="right">9.2698</td>
-<td align="right">0.3939</td>
+<td align="right">-0.2840</td>
+<td align="right">-0.6807</td>
+<td align="right">0.1128</td>
+<td align="right">0.2018</td>
+<td align="right">0.1603</td>
 </tr>
 <tr class="odd">
-<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">OA mindset, 1 month</td>
 <td align="left">Baseline fear of movement</td>
 <td align="left">Education</td>
 <td align="right">408</td>
-<td align="right">10.5945</td>
-<td align="right">-8.0349</td>
-<td align="right">29.2240</td>
-<td align="right">9.4763</td>
-<td align="right">0.2642</td>
+<td align="right">0.2227</td>
+<td align="right">-0.1868</td>
+<td align="right">0.6323</td>
+<td align="right">0.2083</td>
+<td align="right">0.2856</td>
 </tr>
 <tr class="even">
-<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">OA mindset, 1 month</td>
 <td align="left">Baseline fear of movement</td>
 <td align="left">None</td>
 <td align="right">408</td>
-<td align="right">7.6825</td>
-<td align="right">-10.6949</td>
-<td align="right">26.0599</td>
-<td align="right">9.3481</td>
-<td align="right">0.4117</td>
+<td align="right">0.2288</td>
+<td align="right">-0.1762</td>
+<td align="right">0.6337</td>
+<td align="right">0.2060</td>
+<td align="right">0.2674</td>
 </tr>
 <tr class="odd">
-<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Pain self-efficacy (ASES), 1 month</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">408</td>
-<td align="right">1.7564</td>
-<td align="right">-16.8647</td>
-<td align="right">20.3775</td>
-<td align="right">9.4721</td>
-<td align="right">0.8530</td>
+<td align="right">0.3889</td>
+<td align="right">0.0343</td>
+<td align="right">0.7435</td>
+<td align="right">0.1804</td>
+<td align="right">0.0317</td>
 </tr>
 <tr class="even">
-<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Pain self-efficacy (ASES), 1 month</td>
 <td align="left">Baseline Pain</td>
 <td align="left">None</td>
 <td align="right">408</td>
-<td align="right">4.3394</td>
-<td align="right">-14.0302</td>
-<td align="right">22.7090</td>
-<td align="right">9.3441</td>
-<td align="right">0.6426</td>
+<td align="right">0.4219</td>
+<td align="right">0.0714</td>
+<td align="right">0.7723</td>
+<td align="right">0.1782</td>
+<td align="right">0.0184</td>
 </tr>
 <tr class="odd">
 <td align="left">Pain self-efficacy (ASES), 1 month</td>
@@ -3130,26 +4678,26 @@ other_res %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0855</td>
 </tr>
 <tr class="odd">
-<td align="left">Pain self-efficacy (ASES), 1 month</td>
+<td align="left">Fear of movement (BFMS-OA), 1 month</td>
 <td align="left">Baseline Pain</td>
 <td align="left">Education</td>
 <td align="right">408</td>
-<td align="right">0.3889</td>
-<td align="right">0.0343</td>
-<td align="right">0.7435</td>
-<td align="right">0.1804</td>
-<td align="right">0.0317</td>
+<td align="right">-0.0702</td>
+<td align="right">-0.1797</td>
+<td align="right">0.0393</td>
+<td align="right">0.0557</td>
+<td align="right">0.2082</td>
 </tr>
 <tr class="even">
-<td align="left">Pain self-efficacy (ASES), 1 month</td>
+<td align="left">Fear of movement (BFMS-OA), 1 month</td>
 <td align="left">Baseline Pain</td>
 <td align="left">None</td>
 <td align="right">408</td>
-<td align="right">0.4219</td>
-<td align="right">0.0714</td>
-<td align="right">0.7723</td>
-<td align="right">0.1782</td>
-<td align="right">0.0184</td>
+<td align="right">-0.0739</td>
+<td align="right">-0.1823</td>
+<td align="right">0.0345</td>
+<td align="right">0.0551</td>
+<td align="right">0.1809</td>
 </tr>
 <tr class="odd">
 <td align="left">Fear of movement (BFMS-OA), 1 month</td>
@@ -3195,71 +4743,136 @@ other_res %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.0553</td>
 <td align="right">0.0154</td>
 </tr>
-<tr class="odd">
-<td align="left">Fear of movement (BFMS-OA), 1 month</td>
-<td align="left">Baseline Pain</td>
-<td align="left">Education</td>
-<td align="right">408</td>
-<td align="right">-0.0702</td>
-<td align="right">-0.1797</td>
-<td align="right">0.0393</td>
-<td align="right">0.0557</td>
-<td align="right">0.2082</td>
+</tbody>
+</table>
+</div>
+<div id="exploratory-1-month-pain-and-physical-activity" class="section level3">
+<h3>Exploratory: 1-month pain and physical activity</h3>
+<p>Pain intensity and physical activity at 1 month were also registered
+primary outcomes of the parent trial. As exploratory analyses, every
+moderator is tested for both, with BH and Bonferroni correction applied
+within the same two groups, pooled across these two outcomes.</p>
+<pre class="r"><code>pain_pase = tribble(
+  ~Outcome, ~outcome, ~baseline,
+  &quot;Pain intensity (NRS), 1 month&quot;, &quot;t3_pain&quot;, &quot;t1_pain&quot;,
+  &quot;Physical activity (PASE), 1 month&quot;, &quot;t3_PASE_total&quot;, &quot;t1_PASE_total&quot;)
+pain_pase_res = fit_screen(outcomes = pain_pase) %&gt;% add_mult()
+pain_pase_res %&gt;% arrange(Outcome, p_value) %&gt;% kable(digits = 4)</code></pre>
+<table style="width:99%;">
+<colgroup>
+<col width="20%" />
+<col width="23%" />
+<col width="6%" />
+<col width="2%" />
+<col width="7%" />
+<col width="5%" />
+<col width="4%" />
+<col width="4%" />
+<col width="4%" />
+<col width="8%" />
+<col width="4%" />
+<col width="6%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th align="left">Outcome</th>
+<th align="left">Var</th>
+<th align="left">Comparator</th>
+<th align="right">n</th>
+<th align="right">interaction</th>
+<th align="right">lower</th>
+<th align="right">upper</th>
+<th align="right">se</th>
+<th align="right">p_value</th>
+<th align="left">Grouping</th>
+<th align="right">BH</th>
+<th align="right">Bonferroni</th>
 </tr>
-<tr class="even">
-<td align="left">Fear of movement (BFMS-OA), 1 month</td>
-<td align="left">Baseline Pain</td>
+</thead>
+<tbody>
+<tr class="odd">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Baseline activity</td>
 <td align="left">None</td>
 <td align="right">408</td>
-<td align="right">-0.0739</td>
-<td align="right">-0.1823</td>
-<td align="right">0.0345</td>
-<td align="right">0.0551</td>
-<td align="right">0.1809</td>
-</tr>
-<tr class="odd">
-<td align="left">Pain intensity (NRS), 1 month</td>
-<td align="left">Baseline self-efficacy</td>
-<td align="left">Education</td>
-<td align="right">408</td>
-<td align="right">0.1464</td>
-<td align="right">-0.2185</td>
-<td align="right">0.5113</td>
-<td align="right">0.1856</td>
-<td align="right">0.4309</td>
+<td align="right">0.4260</td>
+<td align="right">0.0570</td>
+<td align="right">0.7951</td>
+<td align="right">0.1877</td>
+<td align="right">0.0238</td>
+<td align="left">Health Status</td>
+<td align="right">0.2847</td>
+<td align="right">0.7609</td>
 </tr>
 <tr class="even">
 <td align="left">Pain intensity (NRS), 1 month</td>
-<td align="left">Baseline self-efficacy</td>
-<td align="left">None</td>
-<td align="right">408</td>
-<td align="right">0.1630</td>
-<td align="right">-0.1898</td>
-<td align="right">0.5157</td>
-<td align="right">0.1794</td>
-<td align="right">0.3643</td>
+<td align="left">BMI</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">0.3684</td>
+<td align="right">0.0015</td>
+<td align="right">0.7352</td>
+<td align="right">0.1866</td>
+<td align="right">0.0490</td>
+<td align="left">Health Status</td>
+<td align="right">0.3530</td>
+<td align="right">1.0000</td>
 </tr>
 <tr class="odd">
 <td align="left">Pain intensity (NRS), 1 month</td>
-<td align="left">Baseline fear of movement</td>
+<td align="left">Bilateral symptoms</td>
 <td align="left">Education</td>
 <td align="right">408</td>
-<td align="right">0.2115</td>
-<td align="right">-0.1591</td>
-<td align="right">0.5820</td>
-<td align="right">0.1885</td>
-<td align="right">0.2626</td>
+<td align="right">-0.7539</td>
+<td align="right">-1.5246</td>
+<td align="right">0.0167</td>
+<td align="right">0.3920</td>
+<td align="right">0.0552</td>
+<td align="left">Health Status</td>
+<td align="right">0.3530</td>
+<td align="right">1.0000</td>
 </tr>
 <tr class="even">
 <td align="left">Pain intensity (NRS), 1 month</td>
-<td align="left">Baseline fear of movement</td>
+<td align="left">Age</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.2744</td>
+<td align="right">-0.6568</td>
+<td align="right">0.1080</td>
+<td align="right">0.1945</td>
+<td align="right">0.1591</td>
+<td align="left">Demographics</td>
+<td align="right">0.6953</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Bilateral symptoms</td>
 <td align="left">None</td>
 <td align="right">408</td>
-<td align="right">0.0976</td>
-<td align="right">-0.2698</td>
-<td align="right">0.4651</td>
-<td align="right">0.1869</td>
-<td align="right">0.6017</td>
+<td align="right">-0.5328</td>
+<td align="right">-1.3179</td>
+<td align="right">0.2523</td>
+<td align="right">0.3994</td>
+<td align="right">0.1829</td>
+<td align="left">Health Status</td>
+<td align="right">0.7687</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Age</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.2307</td>
+<td align="right">-0.6140</td>
+<td align="right">0.1526</td>
+<td align="right">0.1950</td>
+<td align="right">0.2374</td>
+<td align="left">Demographics</td>
+<td align="right">0.6953</td>
+<td align="right">1.0000</td>
 </tr>
 <tr class="odd">
 <td align="left">Pain intensity (NRS), 1 month</td>
@@ -3271,8 +4884,193 @@ other_res %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.1516</td>
 <td align="right">0.1877</td>
 <td align="right">0.2473</td>
+<td align="left">Health Status</td>
+<td align="right">0.7687</td>
+<td align="right">1.0000</td>
 </tr>
 <tr class="even">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.2115</td>
+<td align="right">-0.1591</td>
+<td align="right">0.5820</td>
+<td align="right">0.1885</td>
+<td align="right">0.2626</td>
+<td align="left">Health Status</td>
+<td align="right">0.7687</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left"># comorbidities</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.1976</td>
+<td align="right">-0.5683</td>
+<td align="right">0.1731</td>
+<td align="right">0.1886</td>
+<td align="right">0.2953</td>
+<td align="left">Health Status</td>
+<td align="right">0.7875</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Employed</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.3663</td>
+<td align="right">-0.3701</td>
+<td align="right">1.1027</td>
+<td align="right">0.3746</td>
+<td align="right">0.3288</td>
+<td align="left">Demographics</td>
+<td align="right">0.6953</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.1630</td>
+<td align="right">-0.1898</td>
+<td align="right">0.5157</td>
+<td align="right">0.1794</td>
+<td align="right">0.3643</td>
+<td align="left">Health Status</td>
+<td align="right">0.8110</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.4630</td>
+<td align="right">-1.5029</td>
+<td align="right">0.5769</td>
+<td align="right">0.5290</td>
+<td align="right">0.3820</td>
+<td align="left">Demographics</td>
+<td align="right">0.6953</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Symptom duration</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.1543</td>
+<td align="right">-0.1964</td>
+<td align="right">0.5050</td>
+<td align="right">0.1784</td>
+<td align="right">0.3877</td>
+<td align="left">Health Status</td>
+<td align="right">0.8110</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.1464</td>
+<td align="right">-0.2185</td>
+<td align="right">0.5113</td>
+<td align="right">0.1856</td>
+<td align="right">0.4309</td>
+<td align="left">Health Status</td>
+<td align="right">0.8110</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Female</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">0.2903</td>
+<td align="right">-0.4598</td>
+<td align="right">1.0404</td>
+<td align="right">0.3816</td>
+<td align="right">0.4472</td>
+<td align="left">Demographics</td>
+<td align="right">0.6953</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.3683</td>
+<td align="right">-1.3877</td>
+<td align="right">0.6512</td>
+<td align="right">0.5186</td>
+<td align="right">0.4780</td>
+<td align="left">Demographics</td>
+<td align="right">0.6953</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Female</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">-0.2207</td>
+<td align="right">-0.9799</td>
+<td align="right">0.5386</td>
+<td align="right">0.3862</td>
+<td align="right">0.5681</td>
+<td align="left">Demographics</td>
+<td align="right">0.7385</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Baseline activity</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.1065</td>
+<td align="right">-0.2902</td>
+<td align="right">0.5032</td>
+<td align="right">0.2018</td>
+<td align="right">0.5979</td>
+<td align="left">Health Status</td>
+<td align="right">0.8179</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.0976</td>
+<td align="right">-0.2698</td>
+<td align="right">0.4651</td>
+<td align="right">0.1869</td>
+<td align="right">0.6017</td>
+<td align="left">Health Status</td>
+<td align="right">0.8179</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">BMI</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">0.0780</td>
+<td align="right">-0.2752</td>
+<td align="right">0.4311</td>
+<td align="right">0.1796</td>
+<td align="right">0.6645</td>
+<td align="left">Health Status</td>
+<td align="right">0.8179</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
 <td align="left">Pain intensity (NRS), 1 month</td>
 <td align="left">Baseline Pain</td>
 <td align="left">None</td>
@@ -3282,19 +5080,1268 @@ other_res %&gt;% kable(digits = 4)</code></pre>
 <td align="right">0.2943</td>
 <td align="right">0.1854</td>
 <td align="right">0.7051</td>
+<td align="left">Health Status</td>
+<td align="right">0.8356</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left"># comorbidities</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0480</td>
+<td align="right">-0.4111</td>
+<td align="right">0.3151</td>
+<td align="right">0.1847</td>
+<td align="right">0.7950</td>
+<td align="left">Health Status</td>
+<td align="right">0.8772</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Symptom duration</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.0417</td>
+<td align="right">-0.4324</td>
+<td align="right">0.3490</td>
+<td align="right">0.1987</td>
+<td align="right">0.8338</td>
+<td align="left">Health Status</td>
+<td align="right">0.8805</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Pain intensity (NRS), 1 month</td>
+<td align="left">Employed</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.0030</td>
+<td align="right">-0.7412</td>
+<td align="right">0.7473</td>
+<td align="right">0.3786</td>
+<td align="right">0.9936</td>
+<td align="left">Demographics</td>
+<td align="right">0.9936</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left"># comorbidities</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">22.9806</td>
+<td align="right">4.4510</td>
+<td align="right">41.5103</td>
+<td align="right">9.4255</td>
+<td align="right">0.0152</td>
+<td align="left">Health Status</td>
+<td align="right">0.2847</td>
+<td align="right">0.4863</td>
+</tr>
+<tr class="even">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left"># comorbidities</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">20.5018</td>
+<td align="right">2.3813</td>
+<td align="right">38.6224</td>
+<td align="right">9.2174</td>
+<td align="right">0.0267</td>
+<td align="left">Health Status</td>
+<td align="right">0.2847</td>
+<td align="right">0.8540</td>
+</tr>
+<tr class="odd">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-13.1954</td>
+<td align="right">-32.0022</td>
+<td align="right">5.6115</td>
+<td align="right">9.5665</td>
+<td align="right">0.1686</td>
+<td align="left">Health Status</td>
+<td align="right">0.7687</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Employed</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-25.4277</td>
+<td align="right">-62.6611</td>
+<td align="right">11.8056</td>
+<td align="right">18.9396</td>
+<td align="right">0.1802</td>
+<td align="left">Demographics</td>
+<td align="right">0.6953</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Female</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">25.3866</td>
+<td align="right">-12.2499</td>
+<td align="right">63.0231</td>
+<td align="right">19.1445</td>
+<td align="right">0.1856</td>
+<td align="left">Demographics</td>
+<td align="right">0.6953</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">25.1067</td>
+<td align="right">-13.7856</td>
+<td align="right">63.9989</td>
+<td align="right">19.7835</td>
+<td align="right">0.2052</td>
+<td align="left">Health Status</td>
+<td align="right">0.7687</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">10.5945</td>
+<td align="right">-8.0349</td>
+<td align="right">29.2240</td>
+<td align="right">9.4763</td>
+<td align="right">0.2642</td>
+<td align="left">Health Status</td>
+<td align="right">0.7687</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Age</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">9.5709</td>
+<td align="right">-9.6981</td>
+<td align="right">28.8400</td>
+<td align="right">9.8017</td>
+<td align="right">0.3294</td>
+<td align="left">Demographics</td>
+<td align="right">0.6953</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-7.9119</td>
+<td align="right">-26.1354</td>
+<td align="right">10.3116</td>
+<td align="right">9.2698</td>
+<td align="right">0.3939</td>
+<td align="left">Health Status</td>
+<td align="right">0.8110</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">7.6825</td>
+<td align="right">-10.6949</td>
+<td align="right">26.0599</td>
+<td align="right">9.3481</td>
+<td align="right">0.4117</td>
+<td align="left">Health Status</td>
+<td align="right">0.8110</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Female</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">-15.9446</td>
+<td align="right">-54.1052</td>
+<td align="right">22.2160</td>
+<td align="right">19.4112</td>
+<td align="right">0.4119</td>
+<td align="left">Demographics</td>
+<td align="right">0.6953</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Employed</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-13.6193</td>
+<td align="right">-50.5069</td>
+<td align="right">23.2683</td>
+<td align="right">18.7637</td>
+<td align="right">0.4684</td>
+<td align="left">Demographics</td>
+<td align="right">0.6953</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Baseline activity</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">6.8822</td>
+<td align="right">-13.1416</td>
+<td align="right">26.9060</td>
+<td align="right">10.1857</td>
+<td align="right">0.4996</td>
+<td align="left">Health Status</td>
+<td align="right">0.8113</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Symptom duration</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">6.6632</td>
+<td align="right">-13.0193</td>
+<td align="right">26.3457</td>
+<td align="right">10.0120</td>
+<td align="right">0.5061</td>
+<td align="left">Health Status</td>
+<td align="right">0.8113</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Baseline activity</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-6.0088</td>
+<td align="right">-24.6491</td>
+<td align="right">12.6315</td>
+<td align="right">9.4819</td>
+<td align="right">0.5266</td>
+<td align="left">Health Status</td>
+<td align="right">0.8113</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Symptom duration</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">5.6393</td>
+<td align="right">-12.1036</td>
+<td align="right">23.3821</td>
+<td align="right">9.0253</td>
+<td align="right">0.5324</td>
+<td align="left">Health Status</td>
+<td align="right">0.8113</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Age</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">4.6880</td>
+<td align="right">-14.5419</td>
+<td align="right">23.9179</td>
+<td align="right">9.7817</td>
+<td align="right">0.6320</td>
+<td align="left">Demographics</td>
+<td align="right">0.7385</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Baseline Pain</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">4.3394</td>
+<td align="right">-14.0302</td>
+<td align="right">22.7090</td>
+<td align="right">9.3441</td>
+<td align="right">0.6426</td>
+<td align="left">Health Status</td>
+<td align="right">0.8179</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">11.9879</td>
+<td align="right">-39.3098</td>
+<td align="right">63.2857</td>
+<td align="right">26.0938</td>
+<td align="right">0.6462</td>
+<td align="left">Demographics</td>
+<td align="right">0.7385</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">9.2371</td>
+<td align="right">-30.3534</td>
+<td align="right">48.8276</td>
+<td align="right">20.1386</td>
+<td align="right">0.6467</td>
+<td align="left">Health Status</td>
+<td align="right">0.8179</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">BMI</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">-2.4706</td>
+<td align="right">-20.2746</td>
+<td align="right">15.3334</td>
+<td align="right">9.0563</td>
+<td align="right">0.7851</td>
+<td align="left">Health Status</td>
+<td align="right">0.8772</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Baseline Pain</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">1.7564</td>
+<td align="right">-16.8647</td>
+<td align="right">20.3775</td>
+<td align="right">9.4721</td>
+<td align="right">0.8530</td>
+<td align="left">Health Status</td>
+<td align="right">0.8805</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="odd">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">BMI</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">-0.7321</td>
+<td align="right">-19.2161</td>
+<td align="right">17.7519</td>
+<td align="right">9.4022</td>
+<td align="right">0.9380</td>
+<td align="left">Health Status</td>
+<td align="right">0.9380</td>
+<td align="right">1.0000</td>
+</tr>
+<tr class="even">
+<td align="left">Physical activity (PASE), 1 month</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.7897</td>
+<td align="right">-51.7585</td>
+<td align="right">53.3379</td>
+<td align="right">26.7299</td>
+<td align="right">0.9764</td>
+<td align="left">Demographics</td>
+<td align="right">0.9936</td>
+<td align="right">1.0000</td>
 </tr>
 </tbody>
 </table>
+</div>
+<div id="oa-mindset-subscales" class="section level3">
+<h3>OA mindset subscales</h3>
+<p>Descriptive only (no multiplicity correction): every moderator for
+each registered Illness Mindset Inventory subscale, to show which
+subscales drive the composite results.</p>
+<pre class="r"><code>subscales = tribble(
+  ~Outcome, ~outcome, ~baseline,
+  &quot;OA is manageable&quot;, &quot;t2_IMI_man&quot;, &quot;t1_IMI_man&quot;,
+  &quot;OA is an opportunity&quot;, &quot;t2_IMI_opp&quot;, &quot;t1_IMI_opp&quot;,
+  &quot;OA is a catastrophe&quot;, &quot;t2_IMI_cat&quot;, &quot;t1_IMI_cat&quot;)
+subscale_res = fit_screen(outcomes = subscales)
+subscale_res %&gt;% kable(digits = 4)</code></pre>
+<table style="width:99%;">
+<colgroup>
+<col width="17%" />
+<col width="32%" />
+<col width="9%" />
+<col width="3%" />
+<col width="10%" />
+<col width="6%" />
+<col width="6%" />
+<col width="5%" />
+<col width="6%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th align="left">Outcome</th>
+<th align="left">Var</th>
+<th align="left">Comparator</th>
+<th align="right">n</th>
+<th align="right">interaction</th>
+<th align="right">lower</th>
+<th align="right">upper</th>
+<th align="right">se</th>
+<th align="right">p_value</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td align="left">OA is manageable</td>
+<td align="left">Female</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">0.0637</td>
+<td align="right">-0.2608</td>
+<td align="right">0.3883</td>
+<td align="right">0.1651</td>
+<td align="right">0.6997</td>
+</tr>
+<tr class="even">
+<td align="left">OA is manageable</td>
+<td align="left">Female</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">0.2973</td>
+<td align="right">-0.0226</td>
+<td align="right">0.6171</td>
+<td align="right">0.1627</td>
+<td align="right">0.0685</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is manageable</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.2447</td>
+<td align="right">-0.6886</td>
+<td align="right">0.1991</td>
+<td align="right">0.2258</td>
+<td align="right">0.2790</td>
+</tr>
+<tr class="even">
+<td align="left">OA is manageable</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0314</td>
+<td align="right">-0.4683</td>
+<td align="right">0.4055</td>
+<td align="right">0.2222</td>
+<td align="right">0.8876</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is manageable</td>
+<td align="left">Employed</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.0448</td>
+<td align="right">-0.2741</td>
+<td align="right">0.3636</td>
+<td align="right">0.1622</td>
+<td align="right">0.7828</td>
+</tr>
+<tr class="even">
+<td align="left">OA is manageable</td>
+<td align="left">Employed</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.1229</td>
+<td align="right">-0.4364</td>
+<td align="right">0.1907</td>
+<td align="right">0.1595</td>
+<td align="right">0.4415</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is manageable</td>
+<td align="left">Age</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.0708</td>
+<td align="right">-0.2344</td>
+<td align="right">0.0929</td>
+<td align="right">0.0832</td>
+<td align="right">0.3957</td>
+</tr>
+<tr class="even">
+<td align="left">OA is manageable</td>
+<td align="left">Age</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0270</td>
+<td align="right">-0.1903</td>
+<td align="right">0.1363</td>
+<td align="right">0.0831</td>
+<td align="right">0.7450</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is manageable</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.1865</td>
+<td align="right">-0.1413</td>
+<td align="right">0.5143</td>
+<td align="right">0.1668</td>
+<td align="right">0.2641</td>
+</tr>
+<tr class="even">
+<td align="left">OA is manageable</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.2172</td>
+<td align="right">-0.1166</td>
+<td align="right">0.5509</td>
+<td align="right">0.1698</td>
+<td align="right">0.2016</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is manageable</td>
+<td align="left">BMI</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">-0.0381</td>
+<td align="right">-0.1967</td>
+<td align="right">0.1204</td>
+<td align="right">0.0806</td>
+<td align="right">0.6365</td>
+</tr>
+<tr class="even">
+<td align="left">OA is manageable</td>
+<td align="left">BMI</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">-0.0130</td>
+<td align="right">-0.1654</td>
+<td align="right">0.1394</td>
+<td align="right">0.0775</td>
+<td align="right">0.8668</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is manageable</td>
+<td align="left"># comorbidities</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.0236</td>
+<td align="right">-0.1362</td>
+<td align="right">0.1834</td>
+<td align="right">0.0813</td>
+<td align="right">0.7717</td>
+</tr>
+<tr class="even">
+<td align="left">OA is manageable</td>
+<td align="left"># comorbidities</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0392</td>
+<td align="right">-0.1953</td>
+<td align="right">0.1169</td>
+<td align="right">0.0794</td>
+<td align="right">0.6216</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is manageable</td>
+<td align="left">Baseline Pain</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.0828</td>
+<td align="right">-0.0746</td>
+<td align="right">0.2402</td>
+<td align="right">0.0801</td>
+<td align="right">0.3018</td>
+</tr>
+<tr class="even">
+<td align="left">OA is manageable</td>
+<td align="left">Baseline Pain</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.1245</td>
+<td align="right">-0.0311</td>
+<td align="right">0.2801</td>
+<td align="right">0.0791</td>
+<td align="right">0.1165</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is manageable</td>
+<td align="left">Symptom duration</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.1652</td>
+<td align="right">-0.3285</td>
+<td align="right">-0.0020</td>
+<td align="right">0.0830</td>
+<td align="right">0.0473</td>
+</tr>
+<tr class="even">
+<td align="left">OA is manageable</td>
+<td align="left">Symptom duration</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.2206</td>
+<td align="right">-0.3674</td>
+<td align="right">-0.0738</td>
+<td align="right">0.0747</td>
+<td align="right">0.0033</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is manageable</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.0118</td>
+<td align="right">-0.1422</td>
+<td align="right">0.1658</td>
+<td align="right">0.0783</td>
+<td align="right">0.8802</td>
+</tr>
+<tr class="even">
+<td align="left">OA is manageable</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0125</td>
+<td align="right">-0.1605</td>
+<td align="right">0.1355</td>
+<td align="right">0.0753</td>
+<td align="right">0.8684</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is manageable</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.0509</td>
+<td align="right">-0.1036</td>
+<td align="right">0.2054</td>
+<td align="right">0.0786</td>
+<td align="right">0.5175</td>
+</tr>
+<tr class="even">
+<td align="left">OA is manageable</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.1308</td>
+<td align="right">-0.0222</td>
+<td align="right">0.2839</td>
+<td align="right">0.0779</td>
+<td align="right">0.0936</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is manageable</td>
+<td align="left">Baseline activity</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.0668</td>
+<td align="right">-0.1025</td>
+<td align="right">0.2362</td>
+<td align="right">0.0861</td>
+<td align="right">0.4383</td>
+</tr>
+<tr class="even">
+<td align="left">OA is manageable</td>
+<td align="left">Baseline activity</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0899</td>
+<td align="right">-0.2475</td>
+<td align="right">0.0677</td>
+<td align="right">0.0802</td>
+<td align="right">0.2628</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is an opportunity</td>
+<td align="left">Female</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">0.2657</td>
+<td align="right">-0.0693</td>
+<td align="right">0.6008</td>
+<td align="right">0.1704</td>
+<td align="right">0.1198</td>
+</tr>
+<tr class="even">
+<td align="left">OA is an opportunity</td>
+<td align="left">Female</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">0.1700</td>
+<td align="right">-0.1600</td>
+<td align="right">0.5000</td>
+<td align="right">0.1678</td>
+<td align="right">0.3118</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is an opportunity</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.0528</td>
+<td align="right">-0.5119</td>
+<td align="right">0.4063</td>
+<td align="right">0.2335</td>
+<td align="right">0.8212</td>
+</tr>
+<tr class="even">
+<td align="left">OA is an opportunity</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.1052</td>
+<td align="right">-0.3444</td>
+<td align="right">0.5549</td>
+<td align="right">0.2287</td>
+<td align="right">0.6456</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is an opportunity</td>
+<td align="left">Employed</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.2358</td>
+<td align="right">-0.0924</td>
+<td align="right">0.5639</td>
+<td align="right">0.1669</td>
+<td align="right">0.1585</td>
+</tr>
+<tr class="even">
+<td align="left">OA is an opportunity</td>
+<td align="left">Employed</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.0250</td>
+<td align="right">-0.2985</td>
+<td align="right">0.3485</td>
+<td align="right">0.1646</td>
+<td align="right">0.8793</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is an opportunity</td>
+<td align="left">Age</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.1080</td>
+<td align="right">-0.2768</td>
+<td align="right">0.0608</td>
+<td align="right">0.0858</td>
+<td align="right">0.2092</td>
+</tr>
+<tr class="even">
+<td align="left">OA is an opportunity</td>
+<td align="left">Age</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.1174</td>
+<td align="right">-0.2860</td>
+<td align="right">0.0512</td>
+<td align="right">0.0858</td>
+<td align="right">0.1718</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is an opportunity</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.1824</td>
+<td align="right">-0.5225</td>
+<td align="right">0.1577</td>
+<td align="right">0.1730</td>
+<td align="right">0.2925</td>
+</tr>
+<tr class="even">
+<td align="left">OA is an opportunity</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.1810</td>
+<td align="right">-0.1653</td>
+<td align="right">0.5273</td>
+<td align="right">0.1762</td>
+<td align="right">0.3047</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is an opportunity</td>
+<td align="left">BMI</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">-0.0360</td>
+<td align="right">-0.1996</td>
+<td align="right">0.1277</td>
+<td align="right">0.0832</td>
+<td align="right">0.6659</td>
+</tr>
+<tr class="even">
+<td align="left">OA is an opportunity</td>
+<td align="left">BMI</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">0.0138</td>
+<td align="right">-0.1437</td>
+<td align="right">0.1714</td>
+<td align="right">0.0801</td>
+<td align="right">0.8631</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is an opportunity</td>
+<td align="left"># comorbidities</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.1070</td>
+<td align="right">-0.2707</td>
+<td align="right">0.0567</td>
+<td align="right">0.0833</td>
+<td align="right">0.1994</td>
+</tr>
+<tr class="even">
+<td align="left">OA is an opportunity</td>
+<td align="left"># comorbidities</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0981</td>
+<td align="right">-0.2581</td>
+<td align="right">0.0619</td>
+<td align="right">0.0814</td>
+<td align="right">0.2288</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is an opportunity</td>
+<td align="left">Baseline Pain</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.0276</td>
+<td align="right">-0.1356</td>
+<td align="right">0.1908</td>
+<td align="right">0.0830</td>
+<td align="right">0.7398</td>
+</tr>
+<tr class="even">
+<td align="left">OA is an opportunity</td>
+<td align="left">Baseline Pain</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.1184</td>
+<td align="right">-0.0424</td>
+<td align="right">0.2793</td>
+<td align="right">0.0818</td>
+<td align="right">0.1486</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is an opportunity</td>
+<td align="left">Symptom duration</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.1743</td>
+<td align="right">-0.3454</td>
+<td align="right">-0.0032</td>
+<td align="right">0.0870</td>
+<td align="right">0.0459</td>
+</tr>
+<tr class="even">
+<td align="left">OA is an opportunity</td>
+<td align="left">Symptom duration</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.1637</td>
+<td align="right">-0.3175</td>
+<td align="right">-0.0099</td>
+<td align="right">0.0782</td>
+<td align="right">0.0370</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is an opportunity</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.0408</td>
+<td align="right">-0.1249</td>
+<td align="right">0.2065</td>
+<td align="right">0.0843</td>
+<td align="right">0.6288</td>
+</tr>
+<tr class="even">
+<td align="left">OA is an opportunity</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.1137</td>
+<td align="right">-0.2728</td>
+<td align="right">0.0455</td>
+<td align="right">0.0810</td>
+<td align="right">0.1611</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is an opportunity</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.0480</td>
+<td align="right">-0.1163</td>
+<td align="right">0.2123</td>
+<td align="right">0.0836</td>
+<td align="right">0.5661</td>
+</tr>
+<tr class="even">
+<td align="left">OA is an opportunity</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.1598</td>
+<td align="right">-0.0020</td>
+<td align="right">0.3217</td>
+<td align="right">0.0823</td>
+<td align="right">0.0529</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is an opportunity</td>
+<td align="left">Baseline activity</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.1449</td>
+<td align="right">-0.0301</td>
+<td align="right">0.3198</td>
+<td align="right">0.0890</td>
+<td align="right">0.1043</td>
+</tr>
+<tr class="even">
+<td align="left">OA is an opportunity</td>
+<td align="left">Baseline activity</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0503</td>
+<td align="right">-0.2134</td>
+<td align="right">0.1127</td>
+<td align="right">0.0829</td>
+<td align="right">0.5443</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Female</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">-0.2088</td>
+<td align="right">-0.5942</td>
+<td align="right">0.1767</td>
+<td align="right">0.1961</td>
+<td align="right">0.2876</td>
+</tr>
+<tr class="even">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Female</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">-0.3116</td>
+<td align="right">-0.6915</td>
+<td align="right">0.0682</td>
+<td align="right">0.1932</td>
+<td align="right">0.1075</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.0815</td>
+<td align="right">-0.6106</td>
+<td align="right">0.4476</td>
+<td align="right">0.2691</td>
+<td align="right">0.7623</td>
+</tr>
+<tr class="even">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Race/ethnicity other than White alone</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.2150</td>
+<td align="right">-0.7337</td>
+<td align="right">0.3037</td>
+<td align="right">0.2638</td>
+<td align="right">0.4156</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Employed</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.4938</td>
+<td align="right">-0.8693</td>
+<td align="right">-0.1183</td>
+<td align="right">0.1910</td>
+<td align="right">0.0101</td>
+</tr>
+<tr class="even">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Employed</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.2479</td>
+<td align="right">-0.6183</td>
+<td align="right">0.1225</td>
+<td align="right">0.1884</td>
+<td align="right">0.1890</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Age</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.2826</td>
+<td align="right">0.0903</td>
+<td align="right">0.4749</td>
+<td align="right">0.0978</td>
+<td align="right">0.0041</td>
+</tr>
+<tr class="even">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Age</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.2906</td>
+<td align="right">0.0983</td>
+<td align="right">0.4828</td>
+<td align="right">0.0978</td>
+<td align="right">0.0031</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.1419</td>
+<td align="right">-0.5352</td>
+<td align="right">0.2513</td>
+<td align="right">0.2001</td>
+<td align="right">0.4784</td>
+</tr>
+<tr class="even">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Bilateral symptoms</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.2407</td>
+<td align="right">-0.6413</td>
+<td align="right">0.1600</td>
+<td align="right">0.2038</td>
+<td align="right">0.2383</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is a catastrophe</td>
+<td align="left">BMI</td>
+<td align="left">Education</td>
+<td align="right">407</td>
+<td align="right">-0.0475</td>
+<td align="right">-0.2346</td>
+<td align="right">0.1396</td>
+<td align="right">0.0952</td>
+<td align="right">0.6182</td>
+</tr>
+<tr class="even">
+<td align="left">OA is a catastrophe</td>
+<td align="left">BMI</td>
+<td align="left">None</td>
+<td align="right">407</td>
+<td align="right">-0.1938</td>
+<td align="right">-0.3743</td>
+<td align="right">-0.0133</td>
+<td align="right">0.0918</td>
+<td align="right">0.0355</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is a catastrophe</td>
+<td align="left"># comorbidities</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.0449</td>
+<td align="right">-0.2347</td>
+<td align="right">0.1449</td>
+<td align="right">0.0966</td>
+<td align="right">0.6422</td>
+</tr>
+<tr class="even">
+<td align="left">OA is a catastrophe</td>
+<td align="left"># comorbidities</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0221</td>
+<td align="right">-0.2078</td>
+<td align="right">0.1636</td>
+<td align="right">0.0945</td>
+<td align="right">0.8151</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Baseline Pain</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.3304</td>
+<td align="right">-0.5143</td>
+<td align="right">-0.1466</td>
+<td align="right">0.0935</td>
+<td align="right">0.0005</td>
+</tr>
+<tr class="even">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Baseline Pain</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.3341</td>
+<td align="right">-0.5157</td>
+<td align="right">-0.1524</td>
+<td align="right">0.0924</td>
+<td align="right">0.0003</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Symptom duration</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.1208</td>
+<td align="right">-0.0780</td>
+<td align="right">0.3196</td>
+<td align="right">0.1011</td>
+<td align="right">0.2330</td>
+</tr>
+<tr class="even">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Symptom duration</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.1164</td>
+<td align="right">-0.0619</td>
+<td align="right">0.2947</td>
+<td align="right">0.0907</td>
+<td align="right">0.2001</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.1777</td>
+<td align="right">-0.0076</td>
+<td align="right">0.3631</td>
+<td align="right">0.0943</td>
+<td align="right">0.0602</td>
+</tr>
+<tr class="even">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Baseline self-efficacy</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.0813</td>
+<td align="right">-0.0976</td>
+<td align="right">0.2602</td>
+<td align="right">0.0910</td>
+<td align="right">0.3722</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">-0.1904</td>
+<td align="right">-0.3740</td>
+<td align="right">-0.0068</td>
+<td align="right">0.0934</td>
+<td align="right">0.0421</td>
+</tr>
+<tr class="even">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Baseline fear of movement</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">-0.0821</td>
+<td align="right">-0.2637</td>
+<td align="right">0.0996</td>
+<td align="right">0.0924</td>
+<td align="right">0.3751</td>
+</tr>
+<tr class="odd">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Baseline activity</td>
+<td align="left">Education</td>
+<td align="right">408</td>
+<td align="right">0.0506</td>
+<td align="right">-0.1507</td>
+<td align="right">0.2519</td>
+<td align="right">0.1024</td>
+<td align="right">0.6216</td>
+</tr>
+<tr class="even">
+<td align="left">OA is a catastrophe</td>
+<td align="left">Baseline activity</td>
+<td align="left">None</td>
+<td align="right">408</td>
+<td align="right">0.2037</td>
+<td align="right">0.0163</td>
+<td align="right">0.3910</td>
+<td align="right">0.0953</td>
+<td align="right">0.0332</td>
+</tr>
+</tbody>
+</table>
+<pre class="r"><code># Internal consistency of the composite&#39;s three subscale scores (catastrophe reversed)
+psych_alpha = function(m) { k = ncol(m); k / (k - 1) * (1 - sum(apply(m, 2, var)) / var(rowSums(m))) }
+composite_alpha = psych_alpha(cbind(df$t1_IMI_man, df$t1_IMI_opp, 7 - df$t1_IMI_cat))
+composite_alpha</code></pre>
+<pre><code>## [1] 0.7228271</code></pre>
 </div>
 <div id="minimal-detectable-interaction" class="section level3">
 <h3>Minimal detectable interaction</h3>
 <p>Approximate interaction detectable with 80% power at two-sided alpha
 = 0.05, computed as 2.80 times the mean standard error of the per-SD
-interaction terms for the continuous moderators in the primary
-models.</p>
-<pre class="r"><code>mde = 2.80 * mean(unadj_res$se[unadj_res$Var %in% names(cont_vars)])
-mde</code></pre>
-<pre><code>## [1] 0.1253871</code></pre>
+interaction terms for the continuous moderators in the primary models,
+for each outcome (in outcome units and in baseline-SD units of the
+outcome).</p>
+<pre class="r"><code>mde = unadj_res %&gt;%
+  filter(Var %in% names(cont_vars)) %&gt;%
+  group_by(Outcome) %&gt;%
+  summarise(mde = 2.80 * mean(se)) %&gt;%
+  mutate(outcome_sd = c(&quot;Exercise mindset&quot; = sd(df$t1_PEM_avg),
+                        &quot;OA mindset&quot; = sd(df$t1_OAcomp))[Outcome],
+         mde_in_outcome_SD = mde / outcome_sd)
+mde %&gt;% kable(digits = 3)</code></pre>
+<table>
+<thead>
+<tr class="header">
+<th align="left">Outcome</th>
+<th align="right">mde</th>
+<th align="right">outcome_sd</th>
+<th align="right">mde_in_outcome_SD</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td align="left">Exercise mindset</td>
+<td align="right">0.125</td>
+<td align="right">0.476</td>
+<td align="right">0.263</td>
+</tr>
+<tr class="even">
+<td align="left">OA mindset</td>
+<td align="right">0.558</td>
+<td align="right">2.252</td>
+<td align="right">0.248</td>
+</tr>
+</tbody>
+</table>
 </div>
 <div id="completers-versus-non-completers" class="section level3">
 <h3>Completers versus non-completers</h3>
